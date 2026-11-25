@@ -6,8 +6,10 @@
  * SP4T switch codes from the modulator. The SPDT keeps the antenna on the
  * rectifier except for the duration of each burst.
  *
- * Boots in harvest. Use the shell ("sw" + Tab) to hold
- * a reflect load, run the scope test pattern, or send a real advertising
+ * Boots straight into an unmodulated SSB tone (BOOT_TONE_HZ, BOOT_PERIOD_MS)
+ * so the tag can sit on the spectrum-analyzer bench with no debugger
+ * attached. Use the shell ("sw" + Tab) to change the tone, cycle the loads,
+ * hold one load, run the scope test pattern, or send a real advertising
  * packet; see switch_ctrl.h.
  */
 
@@ -18,10 +20,21 @@
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
-/* 10 ms between bursts keeps the scope easy to trigger, and is an ordinary
- * advertising interval for a phone to pick up.
+/*
+ * Tone the tag comes up on: carrier - 4 MHz (lower sideband). 4 MHz is
+ * exactly 2 SCK ticks per load, so there is no 3/4-tick jitter. Negative
+ * means the rotation runs 0 -> 270 -> 180 -> 90.
  */
-#define BURST_PERIOD_MS 10U
+#define BOOT_TONE_HZ (-4000000)
+
+// 1 ms between 512 us bursts: ~34% duty cycle, dense on max-hold
+#define BOOT_PERIOD_MS 1U
+
+/*
+ * Nonzero: boot into "sw cycle" instead of the tone, holding each SP4T load
+ * (0 -> 90 -> 180 -> 270 deg) for this many seconds. 0 restores the tone.
+ */
+#define BOOT_CYCLE_S 30U
 
 int main(void)
 {
@@ -33,8 +46,26 @@ int main(void)
 		return err;
 	}
 
-	LOG_INF("SPDT on harvest; \"sw test\" or \"sw adv\" starts bursts "
-		"every %u ms", BURST_PERIOD_MS);
+	(void)switch_ctrl_set_period_ms(BOOT_PERIOD_MS);
+
+	if (BOOT_CYCLE_S != 0U) {
+		err = switch_ctrl_cycle_start(BOOT_CYCLE_S);
+		if (err < 0) {
+			LOG_ERR("boot cycle failed (%d)", err);
+		} else {
+			LOG_INF("cycling loads, %u s each; \"sw\" + Tab for "
+				"other modes", BOOT_CYCLE_S);
+		}
+	} else if ((err = switch_ctrl_tone_start(BOOT_TONE_HZ)) < 0) {
+		// Left in harvest; the shell still works
+		LOG_ERR("boot tone failed (%d)", err);
+	} else {
+		LOG_INF("SSB tone: carrier %d Hz (%s sideband), %d byte bursts "
+			"every %u ms; \"sw tone\" changes it, \"sw cycle\" "
+			"rotates the loads", BOOT_TONE_HZ,
+			(BOOT_TONE_HZ < 0) ? "lower" : "upper", err,
+			switch_ctrl_period_ms());
+	}
 
 	while (true) {
 		// -EAGAIN just means a static state is being held
@@ -44,7 +75,11 @@ int main(void)
 			switch_ctrl_harvest();
 		}
 
-		k_msleep(BURST_PERIOD_MS);
+		/* 10 ms by default keeps the scope easy to trigger and is an
+		 * ordinary advertising interval; "sw period" shortens it for a
+		 * denser spectrum during tone tests.
+		 */
+		k_msleep(switch_ctrl_period_ms());
 	}
 
 	return 0;

@@ -25,7 +25,8 @@ static const uint8_t phase_codes[4] = {
 // Nibbles are packed two per byte, high nibble first (it goes out first)
 static void put_nibble(uint8_t *out, size_t n, uint8_t code)
 {
-	uint8_t nib = (uint8_t)(code << MOD_CODE_SHIFT) & 0x0FU;
+	uint8_t nib = (uint8_t)((((code >> 0) & 1U) << MOD_NIB_SEL0_BIT) |
+				(((code >> 1) & 1U) << MOD_NIB_SEL1_BIT));
 
 	if ((n & 1U) == 0U) {
 		out[n / 2U] = (uint8_t)(nib << 4);
@@ -82,4 +83,32 @@ int modulator_build(const uint8_t *bits, size_t nbits,
 	}
 
 	return (int)(total / 2U);
+}
+
+int modulator_build_tone(int32_t shift_hz, uint8_t *out, size_t out_size)
+{
+	int64_t mag = (shift_hz < 0) ? -(int64_t)shift_hz : (int64_t)shift_hz;
+	size_t len = out_size & ~(size_t)3U;
+	uint32_t phase = 0;
+	uint32_t inc;
+
+	if (mag == 0 || mag > (int64_t)MOD_TONE_MAX_HZ || len == 0U) {
+		return -EINVAL;
+	}
+
+	/*
+	 * A negative increment is the same as counting backwards round the
+	 * circle; the conversion to uint32_t wraps it modulo 2^32.
+	 */
+	inc = (uint32_t)(((int64_t)shift_hz * ((int64_t)1 << 32)) /
+			 (int64_t)MOD_SCK_HZ);
+
+	for (size_t n = 0; n < 2U * len; n++) {
+		unsigned int state = ((phase + PHASE_HALF_STATE) >> 30) & 3U;
+
+		put_nibble(out, n, phase_codes[state]);
+		phase += inc;
+	}
+
+	return (int)len;
 }

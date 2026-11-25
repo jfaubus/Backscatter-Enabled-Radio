@@ -20,12 +20,15 @@
 LOG_MODULE_REGISTER(switch_ctrl, LOG_LEVEL_INF);
 
 /*
- * Mod_Sel0/1 are the same pins QSPI uses for IO2/IO3. With
- * MOD_CODE_SHIFT = 2, code bit 0 lands on IO2 and bit 1 on IO3, so static
+ * Mod_Sel0/1 are the same pins QSPI uses for IO3/IO2: code bit 0 (Mod_Sel0)
+ * on IO3 and bit 1 (Mod_Sel1) on IO2, matching MOD_NIB_SEL*_BIT, so static
  * mode drives the SP4T exactly the way the modulator's bursts do.
  */
-#define SW_PIN_SEL0 PIN_QSPI_IO2
-#define SW_PIN_SEL1 PIN_QSPI_IO3
+#define SW_PIN_SEL0 PIN_QSPI_IO3
+#define SW_PIN_SEL1 PIN_QSPI_IO2
+
+BUILD_ASSERT(MOD_NIB_SEL0_BIT == 3U && MOD_NIB_SEL1_BIT == 2U,
+	     "static GPIO pins must match the QSPI nibble mapping");
 
 BUILD_ASSERT((SW_PIN_SEL0 >> 5) == (SW_PIN_SEL1 >> 5),
 	     "Mod_Sel0/1 must share a GPIO port so both change in one write");
@@ -46,6 +49,22 @@ static K_MUTEX_DEFINE(sw_lock);
 static enum sw_mode mode = SW_MODE_STATIC;
 static uint8_t held_code = MOD_CODE_IDLE;
 static uint32_t spdt_level = SPDT_HARVEST_LEVEL;
+
+/*
+ * Load cycling: hold each SP4T load in turn for cycle_period_s, driven from
+ * the system workqueue. Any other mode change stops it.
+ */
+static const uint8_t cycle_codes[] = {
+	MOD_CODE_PHASE_0, MOD_CODE_PHASE_90,
+	MOD_CODE_PHASE_180, MOD_CODE_PHASE_270,
+};
+static struct k_work_delayable cycle_work;
+static bool cycle_active;
+static uint32_t cycle_period_s;
+static size_t cycle_idx;
+
+// Gap between bursts, read by main() every loop; set from the shell
+static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
 
 // Switch codes for the current pattern, ready for qspi_pattern_burst()
 static uint8_t burst_buf[QSPI_PATTERN_MAX_BURST];
@@ -130,9 +149,54 @@ static void harvest_locked(void)
 	spdt_level = SPDT_HARVEST_LEVEL;
 }
 
+// Call with sw_lock held. A handler already running sees the flag and exits
+static void cycle_stop_locked(void)
+{
+	if (cycle_active) {
+		cycle_active = false;
+		(void)k_work_cancel_delayable(&cycle_work);
+	}
+}
+
+// Call with sw_lock held. Code must already be checked to be 0..3
+static void hold_locked(uint8_t code)
+{
+	pattern_stop_locked();
+
+	// Pick the load first, then route the antenna to it
+	gpio_write_code(code);
+	held_code = code;
+	rf_switch_modulate();
+	spdt_level = !SPDT_HARVEST_LEVEL;
+}
+
+static void cycle_handler(struct k_work *work)
+{
+	uint8_t code;
+
+	ARG_UNUSED(work);
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+
+	if (cycle_active) {
+		code = cycle_codes[cycle_idx];
+		hold_locked(code);
+		LOG_INF("cycle: holding %s (Mod_Sel1:Mod_Sel0 = %u%u) for %u s",
+			code_name(code), (code >> 1) & 1U, code & 1U,
+			cycle_period_s);
+
+		cycle_idx = (cycle_idx + 1U) % ARRAY_SIZE(cycle_codes);
+		k_work_reschedule(&cycle_work, K_SECONDS(cycle_period_s));
+	}
+
+	k_mutex_unlock(&sw_lock);
+}
+
 int switch_ctrl_init(void)
 {
 	int err;
+
+	k_work_init_delayable(&cycle_work, cycle_handler);
 
 	k_mutex_lock(&sw_lock, K_FOREVER);
 
@@ -150,6 +214,7 @@ int switch_ctrl_init(void)
 void switch_ctrl_harvest(void)
 {
 	k_mutex_lock(&sw_lock, K_FOREVER);
+	cycle_stop_locked();
 	pattern_stop_locked();
 	harvest_locked();
 	k_mutex_unlock(&sw_lock);
@@ -162,15 +227,25 @@ int switch_ctrl_hold(uint8_t code)
 	}
 
 	k_mutex_lock(&sw_lock, K_FOREVER);
+	cycle_stop_locked();
+	hold_locked(code);
+	k_mutex_unlock(&sw_lock);
 
-	pattern_stop_locked();
+	return 0;
+}
 
-	// Pick the load first, then route the antenna to it
-	gpio_write_code(code);
-	held_code = code;
-	rf_switch_modulate();
-	spdt_level = !SPDT_HARVEST_LEVEL;
+int switch_ctrl_cycle_start(uint32_t period_s)
+{
+	if (period_s == 0U) {
+		return -EINVAL;
+	}
 
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	cycle_period_s = period_s;
+	cycle_idx = 0U;
+	cycle_active = true;
+	// First load goes on now; the handler reschedules itself from there
+	k_work_reschedule(&cycle_work, K_NO_WAIT);
 	k_mutex_unlock(&sw_lock);
 
 	return 0;
@@ -183,6 +258,7 @@ int switch_ctrl_spdt_level(uint32_t level)
 	}
 
 	k_mutex_lock(&sw_lock, K_FOREVER);
+	cycle_stop_locked();
 	pattern_stop_locked();
 	rf_switch_set_level(level);
 	spdt_level = level;
@@ -191,17 +267,15 @@ int switch_ctrl_spdt_level(uint32_t level)
 	return 0;
 }
 
-int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
+/*
+ * Call with sw_lock held, after the new burst has been built into burst_buf
+ * (len bytes, or a negative errno from the builder). Hands Mod_Sel0/1 to
+ * QSPI and enters pattern mode; on failure leaves the tag in static harvest.
+ */
+static int pattern_enter_locked(int len)
 {
-	int len;
 	int err = 0;
 
-	k_mutex_lock(&sw_lock, K_FOREVER);
-
-	// Bursts route the antenna themselves; between them it harvests
-	harvest_locked();
-
-	len = modulator_build(bits, nbits, burst_buf, sizeof(burst_buf));
 	if (len < 0) {
 		err = len;
 	} else if (mode != SW_MODE_PATTERN) {
@@ -215,9 +289,60 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 		pattern_stop_locked();
 	}
 
+	return (err == 0) ? len : err;
+}
+
+int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
+{
+	int len;
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+
+	cycle_stop_locked();
+
+	// Bursts route the antenna themselves; between them it harvests
+	harvest_locked();
+
+	len = modulator_build(bits, nbits, burst_buf, sizeof(burst_buf));
+	len = pattern_enter_locked(len);
+
 	k_mutex_unlock(&sw_lock);
 
-	return (err == 0) ? len : err;
+	return len;
+}
+
+int switch_ctrl_tone_start(int32_t shift_hz)
+{
+	int len;
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+
+	cycle_stop_locked();
+	harvest_locked();
+
+	len = modulator_build_tone(shift_hz, burst_buf, sizeof(burst_buf));
+	len = pattern_enter_locked(len);
+
+	k_mutex_unlock(&sw_lock);
+
+	return len;
+}
+
+int switch_ctrl_set_period_ms(uint32_t period_ms)
+{
+	if (period_ms < SWITCH_CTRL_PERIOD_MIN_MS ||
+	    period_ms > SWITCH_CTRL_PERIOD_MAX_MS) {
+		return -EINVAL;
+	}
+
+	atomic_set(&burst_period_ms, (atomic_val_t)period_ms);
+
+	return 0;
+}
+
+uint32_t switch_ctrl_period_ms(void)
+{
+	return (uint32_t)atomic_get(&burst_period_ms);
 }
 
 int switch_ctrl_burst(void)
@@ -382,6 +507,97 @@ static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_tone(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long freq = MOD_SHIFT_HZ;
+	bool down = false;
+	char *end;
+	int32_t shift;
+	int len;
+
+	if (argc > 1) {
+		freq = strtoul(argv[1], &end, 0);
+		if (*end != '\0' || freq == 0U || freq > MOD_TONE_MAX_HZ) {
+			shell_error(sh, "freq must be 1..%u Hz", MOD_TONE_MAX_HZ);
+			return -EINVAL;
+		}
+	}
+
+	if (argc > 2) {
+		if (strcmp(argv[2], "down") == 0) {
+			down = true;
+		} else if (strcmp(argv[2], "up") != 0) {
+			shell_error(sh, "direction must be up or down");
+			return -EINVAL;
+		}
+	}
+
+	shift = down ? -(int32_t)freq : (int32_t)freq;
+
+	len = switch_ctrl_tone_start(shift);
+	if (len < 0) {
+		shell_error(sh, "failed to start (%d); back on harvest", len);
+		return len;
+	}
+
+	shell_print(sh, "SSB tone: carrier %c %lu Hz (%s, %s), %d byte bursts "
+		    "(%u us) every %u ms", down ? '-' : '+', freq,
+		    down ? "lower sideband" : "upper sideband",
+		    down ? "0 -> 270 -> 180 -> 90" : "0 -> 90 -> 180 -> 270",
+		    len, (unsigned int)((2ULL * len * 1000000ULL) / MOD_SCK_HZ),
+		    switch_ctrl_period_ms());
+	// Fixed point: no float printf in this build
+	uint32_t centi = (uint32_t)((100ULL * MOD_SCK_HZ) / (4ULL * freq));
+
+	shell_print(sh, "%u.%02u ticks per load; image at carrier %c %lu Hz "
+		    "should be suppressed", centi / 100U, centi % 100U,
+		    down ? '+' : '-', freq);
+
+	return 0;
+}
+
+static int cmd_period(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long ms;
+	char *end;
+
+	if (argc < 2) {
+		shell_print(sh, "burst period %u ms", switch_ctrl_period_ms());
+		return 0;
+	}
+
+	ms = strtoul(argv[1], &end, 0);
+	if (*end != '\0' || switch_ctrl_set_period_ms((uint32_t)ms) != 0) {
+		shell_error(sh, "period must be %u..%u ms",
+			    SWITCH_CTRL_PERIOD_MIN_MS, SWITCH_CTRL_PERIOD_MAX_MS);
+		return -EINVAL;
+	}
+
+	shell_print(sh, "burst period %lu ms", ms);
+
+	return 0;
+}
+
+static int cmd_cycle(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long period_s = SWITCH_CTRL_CYCLE_DEFAULT_S;
+	char *end;
+
+	if (argc > 1) {
+		period_s = strtoul(argv[1], &end, 0);
+		if (*end != '\0' || period_s == 0U || period_s > 86400U) {
+			shell_error(sh, "seconds must be 1..86400");
+			return -EINVAL;
+		}
+	}
+
+	switch_ctrl_cycle_start((uint32_t)period_s);
+	shell_print(sh, "cycling 0 -> 90 -> 180 -> 270 deg, %lu s per load; "
+		    "any other sw command stops it", period_s);
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -389,7 +605,12 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 
 	k_mutex_lock(&sw_lock, K_FOREVER);
 
-	if (mode == SW_MODE_PATTERN) {
+	if (cycle_active) {
+		shell_print(sh, "cycle: on %s (Mod_Sel1:Mod_Sel0 = %u%u), %u s per "
+			    "load, SPDT on SP4T", code_name(held_code),
+			    (held_code >> 1) & 1U, held_code & 1U,
+			    cycle_period_s);
+	} else if (mode == SW_MODE_PATTERN) {
 		shell_print(sh, "pattern: %u byte burst, SPDT on SP4T only during "
 			    "bursts", burst_len);
 	} else {
@@ -415,6 +636,13 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(tone, NULL,
+		      "Unmodulated SSB frequency shift: tone [freq_hz] [up|down]",
+		      cmd_tone, 1, 2),
+	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: "
+		      "period [ms]", cmd_period, 1, 1),
+	SHELL_CMD_ARG(cycle, NULL, "Rotate through all 4 loads: cycle [seconds]",
+		      cmd_cycle, 1, 1),
 	SHELL_CMD_ARG(status, NULL, "Show the current switch state", cmd_status, 1, 0),
 	SHELL_SUBCMD_SET_END
 );

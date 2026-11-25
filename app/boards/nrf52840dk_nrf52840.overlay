@@ -26,8 +26,8 @@
  *   P0.17   QSPI CSN   (unconnected)
  *   P0.20   QSPI IO0   (unconnected)
  *   P0.21   QSPI IO1   (unconnected)
- *   P0.22   QSPI IO2 = Mod_Sel0
- *   P0.23   QSPI IO3 = Mod_Sel1
+ *   P0.22   QSPI IO2 = Mod_Sel1 (MSB)
+ *   P0.23   QSPI IO3 = Mod_Sel0 (LSB)
  *   P0.24   CTRL_SPDT  (high drive, set in rf_switch.c)
  */
 / {

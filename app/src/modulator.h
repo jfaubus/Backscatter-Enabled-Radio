@@ -60,14 +60,15 @@
 #define MOD_CODE_IDLE MOD_CODE_PHASE_0
 
 /*
- * Bit position of Mod_Sel0 inside the nibble. Each nibble drives IO3..IO0
- * (bit 3 on IO3), so a shift of 2 puts Mod_Sel0 on IO2 and Mod_Sel1 on IO3.
+ * Nibble bits for the select lines. Each nibble drives IO3..IO0 (bit 3 on
+ * IO3); Mod_Sel0 (code LSB) is wired to IO3 and Mod_Sel1 (code MSB) to IO2.
  * IO0 carries the QSPI opcode and IO1 is an input during the single-line
  * phases, so neither is usable for the switch.
  *
  * PROVISIONAL: assumes high-nibble-first, which is still unconfirmed.
  */
-#define MOD_CODE_SHIFT 2U
+#define MOD_NIB_SEL0_BIT 3U // IO3
+#define MOD_NIB_SEL1_BIT 2U // IO2
 
 /** Idle-code nibbles emitted before the first bit. */
 #define MOD_LEAD_IN_TICKS 8U
@@ -105,5 +106,32 @@ size_t modulator_out_size(size_t nbits);
  */
 int modulator_build(const uint8_t *bits, size_t nbits,
 		    uint8_t *out, size_t out_size);
+
+/**
+ * Largest rotation rate modulator_build_tone() accepts. Each state then lasts
+ * one SCK tick; anything faster would alias.
+ */
+#define MOD_TONE_MAX_HZ (MOD_SCK_HZ / 4U)
+
+/**
+ * Fill a QSPI-ready buffer with a single constant-rate rotation: an
+ * unmodulated SSB frequency shift, for checking the reflected spectrum.
+ *
+ * A positive @p shift_hz steps 0 -> 90 -> 180 -> 270 and moves the carrier up
+ * by that much (upper sideband); a negative one steps the other way and moves
+ * it down (lower sideband). Rates that are not a whole number of ticks per
+ * state are hit exactly on average, as in modulator_build().
+ *
+ * The buffer has no lead-in or lead-out: it is tone from the first nibble to
+ * the last, starting on the 0 degree load.
+ *
+ * @param shift_hz Signed rotation rate, 1..MOD_TONE_MAX_HZ in magnitude.
+ * @param out      Output buffer.
+ * @param out_size Size of @p out in bytes; rounded down to a multiple of 4.
+ *
+ * @return Number of bytes written, or -EINVAL for a rate of 0, a rate above
+ *         MOD_TONE_MAX_HZ, or a buffer smaller than 4 bytes.
+ */
+int modulator_build_tone(int32_t shift_hz, uint8_t *out, size_t out_size);
 
 #endif /* MODULATOR_H_ */

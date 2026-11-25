@@ -26,9 +26,16 @@
  *   sw spdt <0|1>             drive CTRL_SPDT to a raw level (polarity check)
  *   sw test                   start the modulated test bursts
  *   sw adv [bpm]              start sending a heart-rate advertising packet
+ *   sw tone [hz] [up|down]    unmodulated SSB shift: constant-rate rotation,
+ *                             carrier +hz (up, default) or -hz (down);
+ *                             default 2.4 MHz
+ *   sw period [ms]            show or set the gap between bursts (1..1000)
+ *   sw cycle [seconds]      rotate 0 -> 90 -> 180 -> 270 deg, holding each
+ *                             load for [seconds] (default 30); any other sw
+ *                             command stops it
  *   sw status                 print the current state
  *
- * The tag starts in harvest at boot.
+ * main() starts a lower-sideband tone at boot (see BOOT_TONE_HZ in main.c).
  */
 
 #ifndef SWITCH_CTRL_H_
@@ -52,6 +59,22 @@ void switch_ctrl_harvest(void);
  */
 int switch_ctrl_hold(uint8_t code);
 
+/** Default time on each load for switch_ctrl_cycle_start(). */
+#define SWITCH_CTRL_CYCLE_DEFAULT_S 30U
+
+/**
+ * Stop any pattern and rotate through the four SP4T loads (0, 90, 180,
+ * 270 deg), holding each for period_s with the antenna routed to the SP4T.
+ * Starts on the 0 degree load immediately and repeats until another
+ * switch_ctrl_* mode change.
+ *
+ * The antenna stays off the rectifier the whole time, so a tag running only
+ * on harvested power will not last through it.
+ *
+ * @return 0 on success, -EINVAL for a period of 0.
+ */
+int switch_ctrl_cycle_start(uint32_t period_s);
+
 /**
  * Stop any pattern and drive CTRL_SPDT to a raw level.
  *
@@ -70,6 +93,33 @@ int switch_ctrl_spdt_level(uint32_t level);
  *         or qspi_pattern_init(). On failure the tag is left in harvest.
  */
 int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
+
+/**
+ * Build a constant-rate SSB rotation (see modulator_build_tone()) as long as
+ * one burst allows, hand Mod_Sel0/1 to QSPI and enter pattern mode.
+ *
+ * @param shift_hz Signed shift: positive moves the carrier up, negative down.
+ *
+ * @return Burst length in bytes, or a negative errno. On failure the tag is
+ *         left in harvest.
+ */
+int switch_ctrl_tone_start(int32_t shift_hz);
+
+/** Gap between bursts in pattern mode. */
+#define SWITCH_CTRL_PERIOD_DEFAULT_MS 10U
+#define SWITCH_CTRL_PERIOD_MIN_MS 1U
+#define SWITCH_CTRL_PERIOD_MAX_MS 1000U
+
+/**
+ * Set the gap main() leaves between bursts.
+ *
+ * @return 0 on success, -EINVAL outside
+ *         SWITCH_CTRL_PERIOD_MIN_MS..SWITCH_CTRL_PERIOD_MAX_MS.
+ */
+int switch_ctrl_set_period_ms(uint32_t period_ms);
+
+/** Current gap between bursts in ms. */
+uint32_t switch_ctrl_period_ms(void);
 
 /**
  * Fire the loaded burst once if pattern mode is active, with the SPDT on the
