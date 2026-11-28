@@ -44,6 +44,55 @@
 		pmic-status-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>,
 				    <&gpio0 3 GPIO_ACTIVE_HIGH>,
 				    <&gpio1 15 GPIO_ACTIVE_HIGH>;
+
+		// Sensor power, switched on by src/hr.c (PROVISIONAL: active high)
+		sensor-en-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+/*
+ * Sensor I2C on the PCB's pins (SCL P0.13, SDA P0.15) instead of the DK's
+ * default P0.26/P0.27, which would take Sensor_EN. The internal pull-ups are
+ * a fallback in case the board's external ones are not fitted.
+ */
+&pinctrl {
+	i2c0_sensor_default: i2c0_sensor_default {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SCL, 0, 13)>,
+				<NRF_PSEL(TWIM_SDA, 0, 15)>;
+			bias-pull-up;
+		};
+	};
+
+	i2c0_sensor_sleep: i2c0_sensor_sleep {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SCL, 0, 13)>,
+				<NRF_PSEL(TWIM_SDA, 0, 15)>;
+			low-power-enable;
+		};
+	};
+};
+
+&i2c0 {
+	status = "okay";
+	pinctrl-0 = <&i2c0_sensor_default>;
+	pinctrl-1 = <&i2c0_sensor_sleep>;
+
+	/*
+	 * Heart-rate mode: red LED only, 50 samples/s. The LED current is
+	 * ~6 mA (0x1F) rather than the driver's 51 mA default, which would
+	 * both saturate the photodiode and drain the harvested supply.
+	 *
+	 * Deferred init: the sensor is unpowered until src/hr.c drives
+	 * Sensor_EN, so the driver must not probe it at boot.
+	 */
+	max30101: max30101@57 {
+		compatible = "maxim,max30101";
+		reg = <0x57>;
+		zephyr,deferred-init;
+		acq-mode = "heart-rate";
+		smp-sr = <50>;
+		led-pa = [1f 00 00];
 	};
 };
 

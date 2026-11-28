@@ -25,6 +25,22 @@ int pmic_init(void)
 	return 0;
 }
 
+int pmic_read(void)
+{
+	int status = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(status_pins); i++) {
+		int level = gpio_pin_get_dt(&status_pins[i]);
+
+		if (level < 0) {
+			return level;
+		}
+		status |= level << i;
+	}
+
+	return status;
+}
+
 static int cmd_pmic(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);

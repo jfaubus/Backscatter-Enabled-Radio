@@ -220,6 +220,27 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	return (err == 0) ? len : err;
 }
 
+int switch_ctrl_adv_start(uint8_t bpm)
+{
+	uint8_t ad[BLE_ADV_DATA_MAX];
+	uint8_t pkt[BLE_ADV_PACKET_MAX];
+	int ad_len;
+	int pkt_len;
+
+	ad_len = ble_adv_hr_data(bpm, ad, sizeof(ad));
+	if (ad_len < 0) {
+		return ad_len;
+	}
+
+	pkt_len = ble_adv_build(adv_addr, ad, (size_t)ad_len, ADV_CHANNEL,
+				pkt, sizeof(pkt));
+	if (pkt_len < 0) {
+		return pkt_len;
+	}
+
+	return switch_ctrl_pattern_start(pkt, 8U * (size_t)pkt_len);
+}
+
 int switch_ctrl_burst(void)
 {
 	int err = -EAGAIN;
@@ -337,12 +358,8 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 {
-	uint8_t ad[BLE_ADV_DATA_MAX];
-	uint8_t pkt[BLE_ADV_PACKET_MAX];
 	unsigned long bpm = ADV_DEFAULT_BPM;
 	char *end;
-	int ad_len;
-	int pkt_len;
 	int len;
 
 	if (argc > 1) {
@@ -353,31 +370,16 @@ static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	ad_len = ble_adv_hr_data((uint8_t)bpm, ad, sizeof(ad));
-	if (ad_len < 0) {
-		shell_error(sh, "ble_adv_hr_data failed (%d)", ad_len);
-		return ad_len;
-	}
-
-	pkt_len = ble_adv_build(adv_addr, ad, (size_t)ad_len, ADV_CHANNEL,
-				pkt, sizeof(pkt));
-	if (pkt_len < 0) {
-		shell_error(sh, "ble_adv_build failed (%d)", pkt_len);
-		return pkt_len;
-	}
-
-	len = switch_ctrl_pattern_start(pkt, 8U * (size_t)pkt_len);
+	len = switch_ctrl_adv_start((uint8_t)bpm);
 	if (len < 0) {
 		shell_error(sh, "failed to start (%d); back on harvest", len);
 		return len;
 	}
 
 	shell_print(sh, "sending advertising packet: %lu bpm, channel %u, "
-		    "%d bytes = %d bits (~%d us on air), %d byte burst",
-		    bpm, ADV_CHANNEL, pkt_len, 8 * pkt_len, 8 * pkt_len, len);
+		    "%d byte burst", bpm, ADV_CHANNEL, len);
 	shell_print(sh, "carrier must be at 2423.6 MHz for the receiver on "
 		    "2426 MHz");
-	shell_hexdump(sh, pkt, (size_t)pkt_len);
 
 	return 0;
 }

@@ -72,6 +72,14 @@ int switch_ctrl_spdt_level(uint32_t level);
 int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
 
 /**
+ * Build a heart-rate advertising packet (channel 38) and load it as the
+ * pattern, as switch_ctrl_pattern_start() does.
+ *
+ * @return Burst length in bytes, or a negative errno.
+ */
+int switch_ctrl_adv_start(uint8_t bpm);
+
+/**
  * Fire the loaded burst once if pattern mode is active, with the SPDT on the
  * SP4T only for the duration of the burst.
  *

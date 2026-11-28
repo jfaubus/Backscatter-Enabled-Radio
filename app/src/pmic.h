@@ -15,4 +15,7 @@
 /** Configure the status pins as inputs. */
 int pmic_init(void);
 
+/** @return STATUS[2:0] as bits 2..0, or a negative errno. */
+int pmic_read(void);
+
 #endif /* PMIC_H_ */
