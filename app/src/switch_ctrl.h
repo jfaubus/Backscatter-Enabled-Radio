@@ -12,6 +12,10 @@
  *            SPDT is held wherever the last command put it. QSPI is shut
  *            down, because it does not hold its pins between bursts.
  *
+ *   cycle    Like static, but main() steps the SP4T to the next load
+ *            (0 -> 90 -> 180 -> 270 -> 0) every burst period, with the SPDT
+ *            held on the SP4T.
+ *
  *   pattern  QSPI owns Mod_Sel0/1 and main() fires the loaded burst every
  *            few ms (see switch_ctrl_burst()): either the scope test pattern
  *            or a real advertising packet. The SPDT goes to the SP4T for
@@ -24,6 +28,7 @@
  *   sw phase <0|90|180|270>   SPDT to the SP4T and hold one load
  *   sw code <0-3>             same, with a raw Mod_Sel1:Mod_Sel0 code
  *   sw spdt <0|1>             drive CTRL_SPDT to a raw level (polarity check)
+ *   sw cycle                  step through all four loads continuously
  *   sw test                   start the modulated test bursts
  *   sw adv [bpm]              start sending a heart-rate advertising packet
  *   sw status                 print the current state
@@ -60,6 +65,14 @@ int switch_ctrl_hold(uint8_t code);
 int switch_ctrl_spdt_level(uint32_t level);
 
 /**
+ * Stop any pattern, route the antenna to the SP4T and start stepping through
+ * the four loads, one step per switch_ctrl_burst() call.
+ *
+ * @return 0.
+ */
+int switch_ctrl_cycle_start(void);
+
+/**
  * Modulate a bitstream into the burst buffer, hand Mod_Sel0/1 to QSPI and
  * enter pattern mode. Replaces whatever burst was loaded before.
  *
@@ -73,10 +86,12 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
 
 /**
  * Fire the loaded burst once if pattern mode is active, with the SPDT on the
- * SP4T only for the duration of the burst.
+ * SP4T only for the duration of the burst. In cycle mode, step to the next
+ * load instead.
  *
- * @return 0 if the burst was sent, -EAGAIN when in static mode (nothing to
- *         do), otherwise whatever qspi_pattern_burst() returned.
+ * @return 0 if a burst was sent or the load stepped, -EAGAIN when in static
+ *         mode (nothing to do), otherwise whatever qspi_pattern_burst()
+ *         returned.
  */
 int switch_ctrl_burst(void);
 

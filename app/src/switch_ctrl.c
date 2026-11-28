@@ -38,6 +38,7 @@ BUILD_ASSERT((SW_PIN_SEL0 >> 5) == (SW_PIN_SEL1 >> 5),
 enum sw_mode {
 	SW_MODE_STATIC,
 	SW_MODE_PATTERN,
+	SW_MODE_CYCLE,
 };
 
 // The shell runs in its own thread, so every mode change goes through this
@@ -71,6 +72,21 @@ static const uint8_t test_bits[] = { 0xFF, 0x00, 0x55, 0x55 };
 static const uint8_t adv_addr[BLE_ADDR_LEN] = {
 	0x01, 0x00, 0x00, 0xAC, 0xBE, 0xC0
 };
+
+// Load after @p code in the 0 -> 90 -> 180 -> 270 -> 0 rotation
+static uint8_t next_code(uint8_t code)
+{
+	switch (code) {
+	case MOD_CODE_PHASE_0:
+		return MOD_CODE_PHASE_90;
+	case MOD_CODE_PHASE_90:
+		return MOD_CODE_PHASE_180;
+	case MOD_CODE_PHASE_180:
+		return MOD_CODE_PHASE_270;
+	default:
+		return MOD_CODE_PHASE_0;
+	}
+}
 
 static const char *code_name(uint8_t code)
 {
@@ -120,8 +136,10 @@ static void pattern_stop_locked(void)
 		// nrfx_qspi_uninit() disconnects the pins; GPIO takes them back
 		qspi_pattern_stop();
 		gpio_take_pins(held_code);
-		mode = SW_MODE_STATIC;
 	}
+
+	// Cycling already drives the pins as GPIO; just stop stepping
+	mode = SW_MODE_STATIC;
 }
 
 static void harvest_locked(void)
@@ -191,6 +209,24 @@ int switch_ctrl_spdt_level(uint32_t level)
 	return 0;
 }
 
+int switch_ctrl_cycle_start(void)
+{
+	k_mutex_lock(&sw_lock, K_FOREVER);
+
+	pattern_stop_locked();
+
+	// Start on 0 degrees, and stay on the SP4T the whole time
+	gpio_write_code(MOD_CODE_PHASE_0);
+	held_code = MOD_CODE_PHASE_0;
+	rf_switch_modulate();
+	spdt_level = !SPDT_HARVEST_LEVEL;
+	mode = SW_MODE_CYCLE;
+
+	k_mutex_unlock(&sw_lock);
+
+	return 0;
+}
+
 int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 {
 	int len;
@@ -230,6 +266,10 @@ int switch_ctrl_burst(void)
 		rf_switch_modulate();
 		err = qspi_pattern_burst(burst_buf, burst_len);
 		rf_switch_harvest();
+	} else if (mode == SW_MODE_CYCLE) {
+		held_code = next_code(held_code);
+		gpio_write_code(held_code);
+		err = 0;
 	}
 
 	k_mutex_unlock(&sw_lock);
@@ -382,6 +422,18 @@ static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_cycle(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	switch_ctrl_cycle_start();
+	shell_print(sh, "SPDT on SP4T, stepping 0 -> 90 -> 180 -> 270 deg, one "
+		    "step per burst period; any other sw command stops it");
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -392,6 +444,9 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	if (mode == SW_MODE_PATTERN) {
 		shell_print(sh, "pattern: %u byte burst, SPDT on SP4T only during "
 			    "bursts", burst_len);
+	} else if (mode == SW_MODE_CYCLE) {
+		shell_print(sh, "cycle: SPDT on SP4T, stepping through the four "
+			    "loads, now on %s", code_name(held_code));
 	} else {
 		shell_print(sh, "static: SPDT on %s (CTRL_SPDT = %u), SP4T on %s "
 			    "(Mod_Sel1:Mod_Sel0 = %u%u)", spdt_name(spdt_level),
@@ -412,6 +467,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_code, 2, 0),
 	SHELL_CMD_ARG(spdt, NULL, "Drive CTRL_SPDT to a raw level: spdt <0|1>",
 		      cmd_spdt, 2, 0),
+	SHELL_CMD_ARG(cycle, NULL, "Step through all four loads continuously",
+		      cmd_cycle, 1, 0),
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
