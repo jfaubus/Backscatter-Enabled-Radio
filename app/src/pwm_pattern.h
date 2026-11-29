@@ -27,6 +27,13 @@ int pwm_pattern_init(void);
  */
 int pwm_pattern_send(const struct pwm_mod_period *seq, size_t count);
 
+/**
+ * Play a Grouped-decoder sequence from pwm_modulator_build_grouped():
+ * @p periods pairs of half-words at a fixed PWM_MOD_GROUPED_TOP ticks,
+ * Mod_Sel0 on channel 0 and Mod_Sel1 on channel 2. Waits for the end.
+ */
+int pwm_pattern_send_grouped(const uint16_t *vals, size_t periods);
+
 /** Event timing of one burst, in 64 MHz CPU cycles from SEQSTART0. */
 struct pwm_diag {
 	uint32_t started_cyc;	// SEQSTARTED0

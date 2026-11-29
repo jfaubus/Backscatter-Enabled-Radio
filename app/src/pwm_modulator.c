@@ -180,3 +180,140 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
 
 	return (b.err != 0) ? b.err : (int)b.n;
 }
+
+/*
+ * Grouped-decoder variant: fixed 4-tick periods, one half-word per line per
+ * period (Mod_Sel0 -> group 0 / channel 0, Mod_Sel1 -> group 1 / channel 2).
+ *
+ * The WaveForm decoder cannot fetch a new 8-byte value faster than every
+ * ~6 ticks (shorter periods play twice), but the Grouped decoder fetches a
+ * 4-byte value every 4 ticks cleanly. Same-line changes are at least 3 ticks
+ * apart, so within one 4-tick period each line changes at most once inside
+ * the period (its compare) plus optionally at the period start (its start
+ * level). The tick stream is the same one pwm_modulator_build() uses.
+ */
+struct tick_gen {
+	const uint8_t *bits;
+	size_t nbits;
+	size_t bit;
+	unsigned int sub;
+	unsigned int lead_in;
+	unsigned int lead_out;
+	bool returning;
+	bool done;
+	uint32_t phase;
+};
+
+// Next switch code on the 16 MHz grid; false once the stream has ended
+static bool tick_next(struct tick_gen *g, uint8_t *code)
+{
+	unsigned int state;
+
+	if (g->lead_in < PWM_MOD_LEAD_IN_TICKS) {
+		g->lead_in++;
+		*code = MOD_CODE_IDLE;
+		return true;
+	}
+
+	if (g->bit < g->nbits) {
+		unsigned int b = (g->bits[g->bit / 8U] >> (g->bit % 8U)) & 1U;
+
+		state = ((g->phase + PHASE_HALF_STATE) >> 30) & 3U;
+		*code = phase_codes[state];
+		g->phase += b ? PHASE_INC_ONE : PHASE_INC_ZERO;
+		if (++g->sub == PWM_MOD_TICKS_PER_BIT) {
+			g->sub = 0;
+			g->bit++;
+		}
+		return true;
+	}
+
+	// Keep rotating until back on 0 deg, so the end is a single-line step
+	state = ((g->phase + PHASE_HALF_STATE) >> 30) & 3U;
+	if (!g->returning && state != 0U) {
+		*code = phase_codes[state];
+		g->phase += PHASE_INC_CENTRE;
+		return true;
+	}
+	g->returning = true;
+
+	if (g->lead_out < PWM_MOD_LEAD_OUT_TICKS) {
+		g->lead_out++;
+		*code = MOD_CODE_IDLE;
+		return true;
+	}
+
+	return false;
+}
+
+// One line's half-word for a period: start level, optional change at compare
+static uint16_t grouped_value(unsigned int start_level, unsigned int end_level,
+			      unsigned int compare)
+{
+	return line_value(start_level, end_level, compare);
+}
+
+size_t pwm_modulator_grouped_max_periods(size_t nbits)
+{
+	return PWM_MOD_GROUPED_MAX_PERIODS(nbits);
+}
+
+int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
+				uint16_t *out, size_t out_max_periods)
+{
+	struct tick_gen g = { .bits = bits, .nbits = nbits };
+	size_t n = 0;
+	bool more = true;
+
+	if (nbits == 0U || out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
+		return -EINVAL;
+	}
+
+	while (more) {
+		uint8_t c[PWM_MOD_GROUPED_TOP];
+
+		for (unsigned int t = 0; t < PWM_MOD_GROUPED_TOP; t++) {
+			if (more) {
+				more = tick_next(&g, &c[t]);
+			}
+			if (!more) {
+				c[t] = MOD_CODE_IDLE; // pad the last period
+			}
+		}
+
+		if (n >= out_max_periods) {
+			return -EINVAL;
+		}
+
+		for (unsigned int line = 0; line < 2U; line++) {
+			unsigned int start = (c[0] >> line) & 1U;
+			unsigned int end = start;
+			unsigned int compare = 0;
+
+			for (unsigned int t = 1; t < PWM_MOD_GROUPED_TOP; t++) {
+				unsigned int lv = (c[t] >> line) & 1U;
+
+				if (lv != end) {
+					if (compare != 0U) {
+						return -ERANGE; // two changes inside one period
+					}
+					compare = t;
+					end = lv;
+				}
+			}
+			out[2U * n + line] = grouped_value(start, end, compare);
+		}
+		n++;
+	}
+
+	// Constant idle period: the PWM stops after this one
+	if (n >= out_max_periods) {
+		return -EINVAL;
+	}
+	out[2U * n] = grouped_value(MOD_CODE_IDLE & 1U, MOD_CODE_IDLE & 1U, 0U);
+	out[2U * n + 1U] = grouped_value((MOD_CODE_IDLE >> 1) & 1U,
+					 (MOD_CODE_IDLE >> 1) & 1U, 0U);
+	n++;
+
+	return (int)n;
+}

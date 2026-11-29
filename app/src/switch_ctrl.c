@@ -54,6 +54,16 @@ static struct pwm_mod_period burst_buf[PWM_MOD_MAX_PERIODS(8U * BLE_ADV_PACKET_M
 static size_t burst_len;
 
 /*
+ * Grouped-decoder sequence: fixed 4-tick periods, 2 half-words each. The
+ * WaveForm decoder replays every value whose period is under ~6 ticks, which
+ * halves the rotation; Grouped fetches a value every 4 ticks cleanly.
+ * "sw pwmmode" picks which one the next pattern is built for.
+ */
+static uint16_t grp_buf[2U * PWM_MOD_GROUPED_MAX_PERIODS(8U * BLE_ADV_PACKET_MAX)];
+static bool use_grouped = true;
+static bool burst_grouped;
+
+/*
  * Scope test bitstream, sent LSB first: 8 ones, 8 zeros, then 1010... for
  * 16 bits. Mod_Sel1:Mod_Sel0 should step 00 -> 01 -> 11 -> 10 with each
  * state lasting 3 or 4 SCK clocks: a full rotation every ~377 ns (2.65 MHz)
@@ -242,13 +252,19 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	held_code = MOD_CODE_IDLE;
 	gpio_write_code(held_code);
 
-	len = pwm_modulator_build(bits, nbits, burst_buf, ARRAY_SIZE(burst_buf));
+	if (use_grouped) {
+		len = pwm_modulator_build_grouped(bits, nbits, grp_buf,
+						  ARRAY_SIZE(grp_buf) / 2U);
+	} else {
+		len = pwm_modulator_build(bits, nbits, burst_buf, ARRAY_SIZE(burst_buf));
+	}
 	if (len < 0) {
 		err = len;
 	}
 
 	if (err == 0) {
 		burst_len = (size_t)len;
+		burst_grouped = use_grouped;
 		mode = SW_MODE_PATTERN;
 	} else {
 		pattern_stop_locked();
@@ -267,7 +283,8 @@ int switch_ctrl_burst(void)
 
 	if (mode == SW_MODE_PATTERN) {
 		rf_switch_modulate();
-		err = pwm_pattern_send(burst_buf, burst_len);
+		err = burst_grouped ? pwm_pattern_send_grouped(grp_buf, burst_len)
+				    : pwm_pattern_send(burst_buf, burst_len);
 		rf_switch_harvest();
 	} else if (mode == SW_MODE_CYCLE) {
 		held_code = next_code(held_code);
@@ -524,16 +541,22 @@ static int cmd_pwmdiag(const struct shell *sh, size_t argc, char **argv)
 		return -EAGAIN;
 	}
 	len = burst_len;
-	for (size_t i = 0; i < len; i++) {
-		ticks += burst_buf[i].top;
+	if (burst_grouped) {
+		ticks = (uint32_t)(len * PWM_MOD_GROUPED_TOP);
+	} else {
+		for (size_t i = 0; i < len; i++) {
+			ticks += burst_buf[i].top;
+		}
 	}
 	rf_switch_modulate();
-	err = pwm_pattern_diag(burst_buf, burst_len, &d);
+	err = burst_grouped
+		? pwm_pattern_diag_grouped(grp_buf, burst_len, PWM_MOD_GROUPED_TOP, &d)
+		: pwm_pattern_diag(burst_buf, burst_len, &d);
 	rf_switch_harvest();
 	k_mutex_unlock(&sw_lock);
 
-	shell_print(sh, "sequence: %u periods, %u ticks = %u.%02u us at 16 MHz (err %d)",
-		    len, ticks, ticks / 16U, (ticks % 16U) * 100U / 16U, err);
+	shell_print(sh, "%s sequence: %u periods, %u ticks = %u.%02u us at 16 MHz (err %d)",
+		    burst_grouped ? "grouped" : "waveform", len, ticks, ticks / 16U, (ticks % 16U) * 100U / 16U, err);
 	shell_print(sh, "SEQSTARTED0 at %u.%02u us", d.started_cyc / 64U,
 		    (d.started_cyc % 64U) * 100U / 64U);
 	shell_print(sh, "SEQEND0     at %u.%02u us, %u periods ended", d.seqend_cyc / 64U,
@@ -564,12 +587,17 @@ static int cmd_burstus(const struct shell *sh, size_t argc, char **argv)
 		return -EAGAIN;
 	}
 	len = burst_len;
-	for (size_t i = 0; i < len; i++) {
-		ticks += burst_buf[i].top;
+	if (burst_grouped) {
+		ticks = (uint32_t)(len * PWM_MOD_GROUPED_TOP);
+	} else {
+		for (size_t i = 0; i < len; i++) {
+			ticks += burst_buf[i].top;
+		}
 	}
 	rf_switch_modulate();
 	t0 = DWT->CYCCNT;
-	err = pwm_pattern_send(burst_buf, burst_len);
+	err = burst_grouped ? pwm_pattern_send_grouped(grp_buf, burst_len)
+			    : pwm_pattern_send(burst_buf, burst_len);
 	t1 = DWT->CYCCNT;
 	rf_switch_harvest();
 	k_mutex_unlock(&sw_lock);
@@ -640,6 +668,26 @@ static int cmd_cycle(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_pwmmode(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		if (strcmp(argv[1], "grp") == 0) {
+			use_grouped = true;
+		} else if (strcmp(argv[1], "wave") == 0) {
+			use_grouped = false;
+		} else {
+			shell_error(sh, "mode must be grp or wave");
+			return -EINVAL;
+		}
+	}
+
+	shell_print(sh, "next pattern builds for the %s decoder%s",
+		    use_grouped ? "Grouped (fixed 4-tick)" : "WaveForm",
+		    argc > 1 ? "; re-run sw adv / sw test" : "");
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -648,8 +696,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	k_mutex_lock(&sw_lock, K_FOREVER);
 
 	if (mode == SW_MODE_PATTERN) {
-		shell_print(sh, "pattern: %u PWM period burst, SPDT on SP4T only "
-			    "during bursts", burst_len);
+		shell_print(sh, "pattern: %u PWM period %s burst, SPDT on SP4T only "
+			    "during bursts", burst_len, burst_grouped ? "grouped" : "waveform");
 	} else if (mode == SW_MODE_CYCLE) {
 		shell_print(sh, "cycle: SPDT on SP4T, stepping through the four "
 			    "loads, now on %s", code_name(held_code));
@@ -678,6 +726,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(pwmmode, NULL, "Show or set the PWM decoder for new patterns: pwmmode [grp|wave]",
+		      cmd_pwmmode, 1, 1),
 	SHELL_CMD_ARG(pwmgrp, NULL, "Fixed-length period test, Grouped decoder: pwmgrp <ticks> [periods]",
 		      cmd_pwmgrp, 2, 1),
 	SHELL_CMD_ARG(pwmtop, NULL, "Fixed-length PWM period test: pwmtop <ticks> [periods]",

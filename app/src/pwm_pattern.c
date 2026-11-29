@@ -226,3 +226,49 @@ int pwm_pattern_diag_grouped(const uint16_t *vals, size_t periods, uint16_t top,
 
 	return diag_run(vals, periods * 2U, NRF_PWM_LOAD_GROUPED, top, pins, d);
 }
+
+int pwm_pattern_send_grouped(const uint16_t *vals, size_t periods)
+{
+	// Grouped: value 0 -> channels 0+1 (Mod_Sel0 on 0), value 1 -> 2+3 (Mod_Sel1 on 2)
+	const uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+		PWM_PIN_SEL0, NRF_PWM_PIN_NOT_CONNECTED,
+		PWM_PIN_SEL1, NRF_PWM_PIN_NOT_CONNECTED,
+	};
+	int err = 0;
+
+	if (periods == 0U || periods > 0x7FFFU / 2U) {
+		return -EINVAL;
+	}
+
+	nrf_pwm_pins_set(PWM_REG, pins);
+	nrf_pwm_enable(PWM_REG);
+	nrf_pwm_configure(PWM_REG, NRF_PWM_CLK_16MHz, NRF_PWM_MODE_UP,
+			  PWM_MOD_GROUPED_TOP);
+	nrf_pwm_decoder_set(PWM_REG, NRF_PWM_LOAD_GROUPED, NRF_PWM_STEP_AUTO);
+	nrf_pwm_seq_ptr_set(PWM_REG, 0, vals);
+	nrf_pwm_seq_cnt_set(PWM_REG, 0, (uint16_t)(periods * 2U));
+	nrf_pwm_seq_refresh_set(PWM_REG, 0, 0);
+	nrf_pwm_seq_end_delay_set(PWM_REG, 0, 0);
+	nrf_pwm_loop_set(PWM_REG, 0);
+	// The last period is constant idle, so stopping after it is clean
+	nrf_pwm_shorts_set(PWM_REG, NRF_PWM_SHORT_SEQEND0_STOP_MASK);
+
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_STOPPED);
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_SEQEND0);
+	nrf_pwm_task_trigger(PWM_REG, NRF_PWM_TASK_SEQSTART0);
+
+	for (unsigned int us = 0; !nrf_pwm_event_check(PWM_REG, NRF_PWM_EVENT_STOPPED); us++) {
+		if (us >= PWM_STOP_TIMEOUT_US) {
+			nrf_pwm_task_trigger(PWM_REG, NRF_PWM_TASK_STOP);
+			LOG_ERR("PWM did not stop");
+			err = -ETIMEDOUT;
+			break;
+		}
+		k_busy_wait(1);
+	}
+
+	nrf_pwm_disable(PWM_REG);
+	nrf_pwm_pins_set(PWM_REG, pins_none);
+
+	return err;
+}

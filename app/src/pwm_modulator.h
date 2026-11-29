@@ -100,4 +100,34 @@ size_t pwm_modulator_max_periods(size_t nbits);
 int pwm_modulator_build(const uint8_t *bits, size_t nbits,
 			struct pwm_mod_period *out, size_t out_max);
 
+/** Fixed period of the Grouped-decoder sequence, in 16 MHz ticks. */
+#define PWM_MOD_GROUPED_TOP 4U
+
+/**
+ * Periods pwm_modulator_build_grouped() needs for @p nbits bits: one per
+ * 4 ticks of lead-in, bits, return to 0 deg (<= 8 ticks) and lead-out, plus
+ * the final idle period. Each period is two half-words.
+ */
+#define PWM_MOD_GROUPED_MAX_PERIODS(nbits) \
+	(((nbits) * PWM_MOD_TICKS_PER_BIT + PWM_MOD_LEAD_IN_TICKS + 8U + \
+	  PWM_MOD_LEAD_OUT_TICKS) / PWM_MOD_GROUPED_TOP + 2U)
+
+/** Function form of PWM_MOD_GROUPED_MAX_PERIODS(). */
+size_t pwm_modulator_grouped_max_periods(size_t nbits);
+
+/**
+ * Turn a bitstream into a Grouped-decoder PWM sequence: fixed periods of
+ * PWM_MOD_GROUPED_TOP ticks, two half-words per period ({Mod_Sel0 on
+ * channel 0, Mod_Sel1 on channel 2}). Same tick stream, lead-in/out and
+ * return to 0 deg as pwm_modulator_build(); ends with a constant idle period.
+ *
+ * @param out             Output half-words, 2 per period.
+ * @param out_max_periods Capacity of @p out in periods (half-words / 2).
+ *
+ * @return Number of periods written, -EINVAL if @p nbits is 0 or @p out is
+ *         too small, -ERANGE if a line would change twice inside a period.
+ */
+int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
+				uint16_t *out, size_t out_max_periods);
+
 #endif /* PWM_MODULATOR_H_ */
