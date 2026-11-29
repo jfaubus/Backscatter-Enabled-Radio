@@ -130,4 +130,12 @@ size_t pwm_modulator_grouped_max_periods(size_t nbits);
 int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
 				uint16_t *out, size_t out_max_periods);
 
+/**
+ * Double-sideband version of pwm_modulator_build_grouped(): Mod_Sel0 alone
+ * toggles between the 0 and 90 deg loads at the rotation rate (the same
+ * waveform the SPIM3 path sends), Mod_Sel1 stays low. Same period format.
+ */
+int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
+				    uint16_t *out, size_t out_max_periods);
+
 #endif /* PWM_MODULATOR_H_ */

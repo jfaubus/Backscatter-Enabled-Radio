@@ -258,23 +258,22 @@ size_t pwm_modulator_grouped_max_periods(size_t nbits)
 	return PWM_MOD_GROUPED_MAX_PERIODS(nbits);
 }
 
-int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
-				uint16_t *out, size_t out_max_periods)
+/*
+ * Pack a tick stream into Grouped periods: per line, a start level plus at
+ * most one change at the compare. @p next returns false when the stream ends.
+ */
+static int pack_grouped(bool (*next)(void *ctx, uint8_t *code), void *ctx,
+			uint16_t *out, size_t out_max_periods)
 {
-	struct tick_gen g = { .bits = bits, .nbits = nbits };
 	size_t n = 0;
 	bool more = true;
-
-	if (nbits == 0U || out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
-		return -EINVAL;
-	}
 
 	while (more) {
 		uint8_t c[PWM_MOD_GROUPED_TOP];
 
 		for (unsigned int t = 0; t < PWM_MOD_GROUPED_TOP; t++) {
 			if (more) {
-				more = tick_next(&g, &c[t]);
+				more = next(ctx, &c[t]);
 			}
 			if (!more) {
 				c[t] = MOD_CODE_IDLE; // pad the last period
@@ -316,4 +315,80 @@ int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
 	n++;
 
 	return (int)n;
+}
+
+static bool ssb_next(void *ctx, uint8_t *code)
+{
+	return tick_next((struct tick_gen *)ctx, code);
+}
+
+int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
+				uint16_t *out, size_t out_max_periods)
+{
+	struct tick_gen g = { .bits = bits, .nbits = nbits };
+
+	if (nbits == 0U || out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
+		return -EINVAL;
+	}
+
+	return pack_grouped(ssb_next, &g, out, out_max_periods);
+}
+
+/*
+ * Double-sideband tick stream: the same single-line waveform as
+ * modulator_build_dsb() on the SPIM3 branch. Mod_Sel0 is high for the
+ * second half of every rotation cycle (0 <-> 90 deg loads), Mod_Sel1 stays
+ * low. For comparing the PWM peripheral against SPIM3 with one waveform.
+ */
+struct dsb_gen {
+	const uint8_t *bits;
+	size_t nbits;
+	size_t bit;
+	unsigned int sub;
+	unsigned int lead_in;
+	unsigned int lead_out;
+	uint32_t phase;
+};
+
+static bool dsb_next(void *ctx, uint8_t *code)
+{
+	struct dsb_gen *g = ctx;
+
+	if (g->lead_in < PWM_MOD_LEAD_IN_TICKS) {
+		g->lead_in++;
+		*code = MOD_CODE_IDLE;
+		return true;
+	}
+
+	if (g->bit < g->nbits) {
+		unsigned int b = (g->bits[g->bit / 8U] >> (g->bit % 8U)) & 1U;
+
+		*code = (g->phase >> 31) ? MOD_CODE_PHASE_90 : MOD_CODE_PHASE_0;
+		g->phase += b ? PHASE_INC_ONE : PHASE_INC_ZERO;
+		if (++g->sub == PWM_MOD_TICKS_PER_BIT) {
+			g->sub = 0;
+			g->bit++;
+		}
+		return true;
+	}
+
+	if (g->lead_out < PWM_MOD_LEAD_OUT_TICKS) {
+		g->lead_out++;
+		*code = MOD_CODE_IDLE;
+		return true;
+	}
+
+	return false;
+}
+
+int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
+				    uint16_t *out, size_t out_max_periods)
+{
+	struct dsb_gen g = { .bits = bits, .nbits = nbits };
+
+	if (nbits == 0U || out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
+		return -EINVAL;
+	}
+
+	return pack_grouped(dsb_next, &g, out, out_max_periods);
 }

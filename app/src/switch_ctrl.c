@@ -62,6 +62,9 @@ static size_t burst_len;
 static uint16_t grp_buf[2U * PWM_MOD_GROUPED_MAX_PERIODS(8U * BLE_ADV_PACKET_MAX)];
 static bool use_grouped = true;
 static bool burst_grouped;
+// Grouped double-sideband (Mod_Sel0 only, 0/90 deg) instead of four-load SSB
+static bool use_dsb;
+static bool burst_dsb;
 
 // Gap main() leaves between bursts; "sw period" changes it
 static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
@@ -272,7 +275,10 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	held_code = MOD_CODE_IDLE;
 	gpio_write_code(held_code);
 
-	if (use_grouped) {
+	if (use_grouped && use_dsb) {
+		len = pwm_modulator_build_grouped_dsb(bits, nbits, grp_buf,
+						      ARRAY_SIZE(grp_buf) / 2U);
+	} else if (use_grouped) {
 		len = pwm_modulator_build_grouped(bits, nbits, grp_buf,
 						  ARRAY_SIZE(grp_buf) / 2U);
 	} else {
@@ -285,6 +291,7 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	if (err == 0) {
 		burst_len = (size_t)len;
 		burst_grouped = use_grouped;
+		burst_dsb = use_grouped && use_dsb;
 		mode = SW_MODE_PATTERN;
 	} else {
 		pattern_stop_locked();
@@ -693,16 +700,23 @@ static int cmd_pwmmode(const struct shell *sh, size_t argc, char **argv)
 	if (argc > 1) {
 		if (strcmp(argv[1], "grp") == 0) {
 			use_grouped = true;
+			use_dsb = false;
+		} else if (strcmp(argv[1], "dsb") == 0) {
+			use_grouped = true;
+			use_dsb = true;
 		} else if (strcmp(argv[1], "wave") == 0) {
 			use_grouped = false;
+			use_dsb = false;
 		} else {
-			shell_error(sh, "mode must be grp or wave");
+			shell_error(sh, "mode must be grp, dsb or wave");
 			return -EINVAL;
 		}
 	}
 
-	shell_print(sh, "next pattern builds for the %s decoder%s",
-		    use_grouped ? "Grouped (fixed 4-tick)" : "WaveForm",
+	shell_print(sh, "next pattern builds as %s%s",
+		    !use_grouped ? "WaveForm four-load SSB" :
+		    use_dsb ? "Grouped double-sideband (Mod_Sel0 only, 0/90 deg)" :
+			      "Grouped four-load SSB",
 		    argc > 1 ? "; re-run sw adv / sw test" : "");
 
 	return 0;
@@ -736,7 +750,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 
 	if (mode == SW_MODE_PATTERN) {
 		shell_print(sh, "pattern: %u PWM period %s burst, SPDT on SP4T only "
-			    "during bursts", burst_len, burst_grouped ? "grouped" : "waveform");
+			    "during bursts", burst_len,
+			    burst_dsb ? "grouped-dsb" : burst_grouped ? "grouped" : "waveform");
 	} else if (mode == SW_MODE_CYCLE) {
 		shell_print(sh, "cycle: SPDT on SP4T, stepping through the four "
 			    "loads, now on %s", code_name(held_code));
@@ -767,7 +782,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
-	SHELL_CMD_ARG(pwmmode, NULL, "Show or set the PWM decoder for new patterns: pwmmode [grp|wave]",
+	SHELL_CMD_ARG(pwmmode, NULL, "Show or set how new patterns are built: pwmmode [grp|dsb|wave]",
 		      cmd_pwmmode, 1, 1),
 	SHELL_CMD_ARG(pwmgrp, NULL, "Fixed-length period test, Grouped decoder: pwmgrp <ticks> [periods]",
 		      cmd_pwmgrp, 2, 1),
