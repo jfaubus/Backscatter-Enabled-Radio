@@ -43,4 +43,12 @@ struct pwm_diag {
 int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
 		     struct pwm_diag *d);
 
+/**
+ * Grouped-decoder version of pwm_pattern_diag(): @p periods pairs of
+ * half-words (Mod_Sel0 on channel 0, Mod_Sel1 on channel 2) at a fixed
+ * COUNTERTOP of @p top.
+ */
+int pwm_pattern_diag_grouped(const uint16_t *vals, size_t periods, uint16_t top,
+			     struct pwm_diag *d);
+
 #endif /* PWM_PATTERN_H_ */

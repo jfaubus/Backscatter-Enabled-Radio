@@ -109,20 +109,15 @@ int pwm_pattern_send(const struct pwm_mod_period *seq, size_t count)
 #define DIAG_TIMER NRF_TIMER2
 #define DIAG_PPI_CH NRF_PPI_CHANNEL18
 
-int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
-		     struct pwm_diag *d)
+static int diag_run(const uint16_t *vals, size_t halfwords, nrf_pwm_dec_load_t load,
+		    uint16_t top, const uint32_t pins[NRF_PWM_CHANNEL_COUNT],
+		    struct pwm_diag *d)
 {
-	const uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
-		PWM_PIN_SEL0,
-		PWM_PIN_SEL1,
-		NRF_PWM_PIN_NOT_CONNECTED,
-		NRF_PWM_PIN_NOT_CONNECTED,
-	};
 	uint32_t t0, now, limit;
 	unsigned int key;
 	int err = 0;
 
-	if (count == 0U || count > PWM_MAX_PERIODS) {
+	if (halfwords == 0U || halfwords > 0x7FFFU) {
 		return -EINVAL;
 	}
 
@@ -141,14 +136,12 @@ int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
 		nrf_timer_task_address_get(DIAG_TIMER, NRF_TIMER_TASK_COUNT));
 	nrf_ppi_channel_enable(NRF_PPI, DIAG_PPI_CH);
 
-	// Same configuration as pwm_pattern_send()
 	nrf_pwm_pins_set(PWM_REG, pins);
 	nrf_pwm_enable(PWM_REG);
-	nrf_pwm_configure(PWM_REG, NRF_PWM_CLK_16MHz, NRF_PWM_MODE_UP,
-			  PWM_MOD_MIN_TOP);
-	nrf_pwm_decoder_set(PWM_REG, NRF_PWM_LOAD_WAVE_FORM, NRF_PWM_STEP_AUTO);
-	nrf_pwm_seq_ptr_set(PWM_REG, 0, (const uint16_t *)seq);
-	nrf_pwm_seq_cnt_set(PWM_REG, 0, (uint16_t)(count * 4U));
+	nrf_pwm_configure(PWM_REG, NRF_PWM_CLK_16MHz, NRF_PWM_MODE_UP, top);
+	nrf_pwm_decoder_set(PWM_REG, load, NRF_PWM_STEP_AUTO);
+	nrf_pwm_seq_ptr_set(PWM_REG, 0, vals);
+	nrf_pwm_seq_cnt_set(PWM_REG, 0, (uint16_t)halfwords);
 	nrf_pwm_seq_refresh_set(PWM_REG, 0, 0);
 	nrf_pwm_seq_end_delay_set(PWM_REG, 0, 0);
 	nrf_pwm_loop_set(PWM_REG, 0);
@@ -199,4 +192,37 @@ int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
 	nrf_pwm_pins_set(PWM_REG, pins_none);
 
 	return err;
+}
+
+int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
+		     struct pwm_diag *d)
+{
+	const uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+		PWM_PIN_SEL0, PWM_PIN_SEL1,
+		NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED,
+	};
+
+	if (count == 0U || count > PWM_MAX_PERIODS) {
+		return -EINVAL;
+	}
+
+	// COUNTERTOP here is a placeholder: WaveForm mode sets it per period
+	return diag_run((const uint16_t *)seq, count * 4U, NRF_PWM_LOAD_WAVE_FORM,
+			PWM_MOD_MIN_TOP, pins, d);
+}
+
+int pwm_pattern_diag_grouped(const uint16_t *vals, size_t periods, uint16_t top,
+			     struct pwm_diag *d)
+{
+	// Grouped: value 0 -> channels 0+1, value 1 -> channels 2+3
+	const uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+		PWM_PIN_SEL0, NRF_PWM_PIN_NOT_CONNECTED,
+		PWM_PIN_SEL1, NRF_PWM_PIN_NOT_CONNECTED,
+	};
+
+	if (periods == 0U || periods > 0x7FFFU / 2U) {
+		return -EINVAL;
+	}
+
+	return diag_run(vals, periods * 2U, NRF_PWM_LOAD_GROUPED, top, pins, d);
 }

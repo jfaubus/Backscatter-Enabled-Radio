@@ -458,6 +458,54 @@ static int cmd_pwmtop(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+// Same as pwmtop, but in the Grouped decoder: 4 bytes per period, fixed top
+static uint16_t grp_test_buf[2 * 2001];
+
+static int cmd_pwmgrp(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long top, n = 200;
+	struct pwm_diag d;
+	char *end;
+	int err;
+
+	top = strtoul(argv[1], &end, 0);
+	if (*end != '\0' || top < PWM_MOD_MIN_TOP || top > 0x7FFFU) {
+		shell_error(sh, "ticks must be %u..32767", PWM_MOD_MIN_TOP);
+		return -EINVAL;
+	}
+	if (argc > 2) {
+		n = strtoul(argv[2], &end, 0);
+		if (*end != '\0' || n == 0U || n > 2000U) {
+			shell_error(sh, "periods must be 1..2000");
+			return -EINVAL;
+		}
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		uint16_t pol = (i & 1U) ? PWM_MOD_POLARITY_HIGH_FIRST : 0U;
+
+		// Mod_Sel0: start-level edge every period; Mod_Sel1: edge at top/2
+		grp_test_buf[2 * i] = (uint16_t)(pol ? 0U : PWM_MOD_POLARITY_HIGH_FIRST);
+		grp_test_buf[2 * i + 1] = (uint16_t)(pol | (top / 2U));
+	}
+	// Idle period: both lines constant
+	grp_test_buf[2 * n] = PWM_MOD_POLARITY_HIGH_FIRST;
+	grp_test_buf[2 * n + 1] = PWM_MOD_POLARITY_HIGH_FIRST;
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	err = pwm_pattern_diag_grouped(grp_test_buf, n + 1U, (uint16_t)top, &d);
+	gpio_write_code(held_code);
+	k_mutex_unlock(&sw_lock);
+
+	shell_print(sh, "grouped top %lu: %lu+1 values, %u periods by SEQEND0 (%u.%02u periods/value), "
+		    "SEQEND0 %u us, expected %lu us (err %d)", top, n,
+		    d.periods_at_seqend, (unsigned int)(d.periods_at_seqend / (n + 1U)),
+		    (unsigned int)((d.periods_at_seqend * 100U / (n + 1U)) % 100U),
+		    d.seqend_cyc / 64U, ((n + 1U) * top) / 16U, err);
+
+	return 0;
+}
+
 // Play one burst with event timestamps and a count of PWM periods played
 static int cmd_pwmdiag(const struct shell *sh, size_t argc, char **argv)
 {
@@ -630,6 +678,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(pwmgrp, NULL, "Fixed-length period test, Grouped decoder: pwmgrp <ticks> [periods]",
+		      cmd_pwmgrp, 2, 1),
 	SHELL_CMD_ARG(pwmtop, NULL, "Fixed-length PWM period test: pwmtop <ticks> [periods]",
 		      cmd_pwmtop, 2, 1),
 	SHELL_CMD_ARG(pwmdiag, NULL, "Play one burst with PWM event times and a "
