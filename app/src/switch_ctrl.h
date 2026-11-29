@@ -42,6 +42,7 @@
  *   sw dsbadv [bpm]           adv packet on Mod_Sel0 only, via SPIM3 (no
  *                             page gaps); double sideband, 0/90 deg loads
  *   sw dsbtone [hz]           Mod_Sel0 square wave via SPIM3
+ *   sw dsbrate [16|32]        show or set the DSB SPIM3 bit rate (MHz)
  *   sw status                 print the current state
  *
  * main() starts a lower-sideband tone at boot (see BOOT_TONE_HZ in main.c).

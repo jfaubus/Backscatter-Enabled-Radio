@@ -52,7 +52,9 @@ enum sw_mode {
  * QSPI IO0 pin) is unconnected on the tag PCB.
  */
 #define DSB_SCK_PIN PIN_QSPI_IO0
-#define DSB_SPIM_HZ MOD_SCK_HZ
+
+// SPIM3 bit rate for the DSB path (16 or 32 MHz); "sw dsbrate" changes it
+static uint32_t dsb_hz = 16000000U;
 
 // The shell runs in its own thread, so every mode change goes through this
 static K_MUTEX_DEFINE(sw_lock);
@@ -411,7 +413,7 @@ static int dsb_enter_locked(int len)
 		// Both lines low (0 deg load); SPIM3 then takes Mod_Sel0
 		held_code = MOD_CODE_PHASE_0;
 		gpio_take_pins(held_code);
-		err = spim_pattern_init(SW_PIN_SEL0, DSB_SCK_PIN, DSB_SPIM_HZ);
+		err = spim_pattern_init(SW_PIN_SEL0, DSB_SCK_PIN, dsb_hz);
 		if (err != 0) {
 			return err;
 		}
@@ -445,7 +447,7 @@ int switch_ctrl_dsb_adv_start(uint8_t bpm)
 	k_mutex_lock(&sw_lock, K_FOREVER);
 	cycle_stop_locked();
 	harvest_locked();
-	len = modulator_build_dsb(pkt, 8U * (size_t)pkt_len, burst_buf,
+	len = modulator_build_dsb(pkt, 8U * (size_t)pkt_len, dsb_hz, burst_buf,
 				  MIN(sizeof(burst_buf), SPIM_PATTERN_MAX_BURST));
 	len = dsb_enter_locked(len);
 	k_mutex_unlock(&sw_lock);
@@ -460,7 +462,7 @@ int switch_ctrl_dsb_tone_start(uint32_t hz)
 	k_mutex_lock(&sw_lock, K_FOREVER);
 	cycle_stop_locked();
 	harvest_locked();
-	len = modulator_build_dsb_tone(hz, burst_buf,
+	len = modulator_build_dsb_tone(hz, dsb_hz, burst_buf,
 				       MIN(sizeof(burst_buf), SPIM_PATTERN_MAX_BURST));
 	len = dsb_enter_locked(len);
 	k_mutex_unlock(&sw_lock);
@@ -749,8 +751,8 @@ static int cmd_burstus(const struct shell *sh, size_t argc, char **argv)
 		k_mutex_unlock(&sw_lock);
 		shell_print(sh, "DSB burst %u bytes: %u us measured, %u us of bits at "
 			    "%u Hz (err %d)", len, (unsigned int)((t1 - t0) / 64U),
-			    (unsigned int)((8ULL * len * 1000000ULL) / DSB_SPIM_HZ),
-			    DSB_SPIM_HZ, err);
+			    (unsigned int)((8ULL * len * 1000000ULL) / dsb_hz),
+			    dsb_hz, err);
 		return 0;
 	}
 	if (mode != SW_MODE_PATTERN) {
@@ -867,7 +869,7 @@ static int cmd_dsbadv(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "DSB adv packet: %lu bpm, ch %u, %d byte SPIM3 burst "
 		    "(%u us) every %u ms; copies at carrier +/-2.4 MHz", bpm,
 		    ADV_CHANNEL, len,
-		    (unsigned int)((8ULL * len * 1000000ULL) / DSB_SPIM_HZ),
+		    (unsigned int)((8ULL * len * 1000000ULL) / dsb_hz),
 		    switch_ctrl_period_ms());
 
 	return 0;
@@ -881,8 +883,8 @@ static int cmd_dsbtone(const struct shell *sh, size_t argc, char **argv)
 
 	if (argc > 1) {
 		hz = strtoul(argv[1], &end, 0);
-		if (*end != '\0' || hz == 0U || hz > MOD_SCK_HZ / 2U) {
-			shell_error(sh, "hz must be 1..%u", MOD_SCK_HZ / 2U);
+		if (*end != '\0' || hz == 0U || hz > dsb_hz / 2U) {
+			shell_error(sh, "hz must be 1..%u", dsb_hz / 2U);
 			return -EINVAL;
 		}
 	}
@@ -895,7 +897,35 @@ static int cmd_dsbtone(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "DSB tone: Mod_Sel0 square wave at %lu Hz, %d byte bursts "
 		    "(%u us); sidebands at carrier +/-%lu Hz", hz, len,
-		    (unsigned int)((8ULL * len * 1000000ULL) / DSB_SPIM_HZ), hz);
+		    (unsigned int)((8ULL * len * 1000000ULL) / dsb_hz), hz);
+
+	return 0;
+}
+
+static int cmd_dsbrate(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		char *end;
+		unsigned long mhz = strtoul(argv[1], &end, 0);
+
+		if (*end != '\0' || (mhz != 16U && mhz != 32U)) {
+			shell_error(sh, "rate must be 16 or 32 (MHz)");
+			return -EINVAL;
+		}
+
+		// The loaded burst was built for the old rate: drop it
+		k_mutex_lock(&sw_lock, K_FOREVER);
+		if (mode == SW_MODE_DSB) {
+			pattern_stop_locked();
+			harvest_locked();
+		}
+		dsb_hz = mhz * 1000000U;
+		k_mutex_unlock(&sw_lock);
+	}
+
+	shell_print(sh, "DSB SPIM3 rate %u MHz (%u ticks per BLE bit)%s",
+		    dsb_hz / 1000000U, dsb_hz / 1000000U,
+		    argc > 1 ? "; re-run sw dsbadv / sw dsbtone" : "");
 
 	return 0;
 }
@@ -917,7 +947,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    "bursts", burst_len);
 	} else if (mode == SW_MODE_DSB) {
 		shell_print(sh, "dsb: %u byte SPIM3 burst on Mod_Sel0 (0/90 deg), "
-			    "Mod_Sel1 low, SPDT on SP4T only during bursts", burst_len);
+			    "Mod_Sel1 low, %u MHz, SPDT on SP4T only during bursts",
+			    burst_len, dsb_hz / 1000000U);
 	} else {
 		shell_print(sh, "static: SPDT on %s (CTRL_SPDT = %u), SP4T on %s "
 			    "(Mod_Sel1:Mod_Sel0 = %u%u)", spdt_name(spdt_level),
@@ -952,6 +983,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      "(double sideband): dsbadv [bpm]", cmd_dsbadv, 1, 1),
 	SHELL_CMD_ARG(dsbtone, NULL, "Single-line square wave via SPIM3: "
 		      "dsbtone [hz]", cmd_dsbtone, 1, 1),
+	SHELL_CMD_ARG(dsbrate, NULL, "Show or set the DSB SPIM3 rate: dsbrate [16|32]",
+		      cmd_dsbrate, 1, 1),
 	SHELL_CMD_ARG(burstus, NULL, "Time one burst of the loaded pattern",
 		      cmd_burstus, 1, 0),
 	SHELL_CMD_ARG(sck, NULL, "Show or set the QSPI clock divider (scales all "

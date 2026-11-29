@@ -1,6 +1,7 @@
 #include "modulator.h"
 
 #include <errno.h>
+#include <stdbool.h>
 
 /*
  * Indexed by rotation state: 0 -> 90 -> 180 -> 270 degrees. Settable at
@@ -158,31 +159,46 @@ static void put_bit(uint8_t *out, size_t n, unsigned int v)
 	}
 }
 
-static size_t dsb_total_ticks(size_t nbits)
+static size_t dsb_total_ticks(size_t nbits, uint32_t sck_hz)
 {
-	size_t ticks = MOD_LEAD_IN_TICKS + nbits * MOD_TICKS_PER_BIT +
+	size_t ticks = MOD_LEAD_IN_TICKS + nbits * (sck_hz / 1000000U) +
 		       MOD_LEAD_OUT_TICKS;
 
 	return (ticks + 7U) & ~(size_t)7U;
 }
 
-size_t modulator_dsb_out_size(size_t nbits)
+static uint32_t dsb_inc(uint32_t f_hz, uint32_t sck_hz)
 {
-	return dsb_total_ticks(nbits) / 8U;
+	return (uint32_t)(((uint64_t)f_hz << 32) / sck_hz);
 }
 
-int modulator_build_dsb(const uint8_t *bits, size_t nbits,
+static bool dsb_rate_ok(uint32_t sck_hz)
+{
+	// Whole ticks per 1 us bit, and enough of them for a 2.65 MHz rotation
+	return sck_hz >= 8000000U && (sck_hz % 1000000U) == 0U;
+}
+
+size_t modulator_dsb_out_size(size_t nbits, uint32_t sck_hz)
+{
+	return dsb_total_ticks(nbits, sck_hz) / 8U;
+}
+
+int modulator_build_dsb(const uint8_t *bits, size_t nbits, uint32_t sck_hz,
 			uint8_t *out, size_t out_size)
 {
 	size_t total;
 	size_t n = 0;
 	uint32_t phase = 0;
+	uint32_t inc_one = dsb_inc(MOD_SHIFT_HZ + MOD_DEVIATION_HZ, sck_hz);
+	uint32_t inc_zero = dsb_inc(MOD_SHIFT_HZ - MOD_DEVIATION_HZ, sck_hz);
+	unsigned int tpb = sck_hz / 1000000U;
 
-	if (nbits == 0U || out_size < modulator_dsb_out_size(nbits)) {
+	if (!dsb_rate_ok(sck_hz) || nbits == 0U ||
+	    out_size < modulator_dsb_out_size(nbits, sck_hz)) {
 		return -EINVAL;
 	}
 
-	total = dsb_total_ticks(nbits);
+	total = dsb_total_ticks(nbits, sck_hz);
 
 	while (n < MOD_LEAD_IN_TICKS) {
 		put_bit(out, n++, 0U);
@@ -190,9 +206,9 @@ int modulator_build_dsb(const uint8_t *bits, size_t nbits,
 
 	for (size_t i = 0; i < nbits; i++) {
 		unsigned int bit = (bits[i / 8U] >> (i % 8U)) & 1U;
-		uint32_t inc = bit ? PHASE_INC_ONE : PHASE_INC_ZERO;
+		uint32_t inc = bit ? inc_one : inc_zero;
 
-		for (unsigned int t = 0; t < MOD_TICKS_PER_BIT; t++) {
+		for (unsigned int t = 0; t < tpb; t++) {
 			put_bit(out, n++, phase >> 31);
 			phase += inc;
 		}
@@ -205,17 +221,18 @@ int modulator_build_dsb(const uint8_t *bits, size_t nbits,
 	return (int)(total / 8U);
 }
 
-int modulator_build_dsb_tone(uint32_t hz, uint8_t *out, size_t out_size)
+int modulator_build_dsb_tone(uint32_t hz, uint32_t sck_hz, uint8_t *out,
+			     size_t out_size)
 {
 	size_t len = out_size & ~(size_t)3U;
 	uint32_t phase = 0;
 	uint32_t inc;
 
-	if (hz == 0U || hz > MOD_SCK_HZ / 2U || len == 0U) {
+	if (!dsb_rate_ok(sck_hz) || hz == 0U || hz > sck_hz / 2U || len == 0U) {
 		return -EINVAL;
 	}
 
-	inc = PHASE_INC(hz);
+	inc = dsb_inc(hz, sck_hz);
 	for (size_t n = 0; n < 8U * len; n++) {
 		put_bit(out, n, phase >> 31);
 		phase += inc;
