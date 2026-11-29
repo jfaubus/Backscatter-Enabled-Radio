@@ -140,3 +140,86 @@ void modulator_get_order(uint8_t codes[4])
 		codes[i] = phase_codes[i];
 	}
 }
+
+/*
+ * Double-sideband variant for a single select line driven by a serial
+ * peripheral (SPIM): one bit per tick, MSB first. The line is high for the
+ * second half of every rotation cycle, so the switch alternates between two
+ * loads at the rotation rate. That puts a copy of the signal at both +f and
+ * -f (no image rejection), but the +f copy is the same FSK as the SSB path.
+ */
+static void put_bit(uint8_t *out, size_t n, unsigned int v)
+{
+	if ((n & 7U) == 0U) {
+		out[n / 8U] = 0U;
+	}
+	if (v != 0U) {
+		out[n / 8U] |= (uint8_t)(0x80U >> (n & 7U));
+	}
+}
+
+static size_t dsb_total_ticks(size_t nbits)
+{
+	size_t ticks = MOD_LEAD_IN_TICKS + nbits * MOD_TICKS_PER_BIT +
+		       MOD_LEAD_OUT_TICKS;
+
+	return (ticks + 7U) & ~(size_t)7U;
+}
+
+size_t modulator_dsb_out_size(size_t nbits)
+{
+	return dsb_total_ticks(nbits) / 8U;
+}
+
+int modulator_build_dsb(const uint8_t *bits, size_t nbits,
+			uint8_t *out, size_t out_size)
+{
+	size_t total;
+	size_t n = 0;
+	uint32_t phase = 0;
+
+	if (nbits == 0U || out_size < modulator_dsb_out_size(nbits)) {
+		return -EINVAL;
+	}
+
+	total = dsb_total_ticks(nbits);
+
+	while (n < MOD_LEAD_IN_TICKS) {
+		put_bit(out, n++, 0U);
+	}
+
+	for (size_t i = 0; i < nbits; i++) {
+		unsigned int bit = (bits[i / 8U] >> (i % 8U)) & 1U;
+		uint32_t inc = bit ? PHASE_INC_ONE : PHASE_INC_ZERO;
+
+		for (unsigned int t = 0; t < MOD_TICKS_PER_BIT; t++) {
+			put_bit(out, n++, phase >> 31);
+			phase += inc;
+		}
+	}
+
+	while (n < total) {
+		put_bit(out, n++, 0U);
+	}
+
+	return (int)(total / 8U);
+}
+
+int modulator_build_dsb_tone(uint32_t hz, uint8_t *out, size_t out_size)
+{
+	size_t len = out_size & ~(size_t)3U;
+	uint32_t phase = 0;
+	uint32_t inc;
+
+	if (hz == 0U || hz > MOD_SCK_HZ / 2U || len == 0U) {
+		return -EINVAL;
+	}
+
+	inc = PHASE_INC(hz);
+	for (size_t n = 0; n < 8U * len; n++) {
+		put_bit(out, n, phase >> 31);
+		phase += inc;
+	}
+
+	return (int)len;
+}

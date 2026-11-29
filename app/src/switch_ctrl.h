@@ -39,6 +39,9 @@
  *                             on the next sw tone / sw adv
  *   sw sck [1-16]             show or set the QSPI SCK divider (32 MHz/div);
  *                             tone/packet frequencies scale by 1/div
+ *   sw dsbadv [bpm]           adv packet on Mod_Sel0 only, via SPIM3 (no
+ *                             page gaps); double sideband, 0/90 deg loads
+ *   sw dsbtone [hz]           Mod_Sel0 square wave via SPIM3
  *   sw status                 print the current state
  *
  * main() starts a lower-sideband tone at boot (see BOOT_TONE_HZ in main.c).
@@ -119,6 +122,18 @@ int switch_ctrl_tone_start(int32_t shift_hz);
  *         left in harvest.
  */
 int switch_ctrl_adv_start(uint8_t bpm);
+
+/**
+ * Send the adv packet on Mod_Sel0 alone via SPIM3, which (unlike QSPI) streams
+ * the whole packet without gaps. Mod_Sel1 is held low, so the switch toggles
+ * between the 0 and 90 deg loads: copies at carrier +/- 2.4 MHz.
+ *
+ * @return Burst length in bytes, or a negative errno (tag left in harvest).
+ */
+int switch_ctrl_dsb_adv_start(uint8_t bpm);
+
+/** Single-line square wave at @p hz via SPIM3 (see switch_ctrl_dsb_adv_start()). */
+int switch_ctrl_dsb_tone_start(uint32_t hz);
 
 /** Gap between bursts in pattern mode. */
 #define SWITCH_CTRL_PERIOD_DEFAULT_MS 10U

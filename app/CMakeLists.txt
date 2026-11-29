@@ -10,6 +10,7 @@ project(capstone)
 target_sources(app PRIVATE
     src/main.c
     src/qspi_pattern.c
+    src/spim_pattern.c
     src/hfxo.c
     src/ble_adv.c
     src/modulator.c

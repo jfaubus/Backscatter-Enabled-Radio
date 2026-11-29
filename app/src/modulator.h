@@ -165,4 +165,27 @@ int modulator_set_order(const uint8_t codes[4]);
 /** Copy out the current rotation order (see modulator_set_order()). */
 void modulator_get_order(uint8_t codes[4]);
 
+/**
+ * Output buffer size in bytes that modulator_build_dsb() needs: one bit per
+ * tick (about 2 bytes per BLE bit at 16 MHz).
+ */
+size_t modulator_dsb_out_size(size_t nbits);
+
+/**
+ * Like modulator_build(), but for a single select line clocked out MSB first
+ * by a serial peripheral at MOD_SCK_HZ: the line toggles between two loads
+ * at the rotation rate, giving a double-sideband signal (copies at +f and -f).
+ *
+ * @return Number of bytes written, or -EINVAL.
+ */
+int modulator_build_dsb(const uint8_t *bits, size_t nbits,
+			uint8_t *out, size_t out_size);
+
+/**
+ * Single-line square wave at @p hz (1..MOD_SCK_HZ/2) for the DSB path.
+ *
+ * @return Number of bytes written (out_size rounded down to 4), or -EINVAL.
+ */
+int modulator_build_dsb_tone(uint32_t hz, uint8_t *out, size_t out_size);
+
 #endif /* MODULATOR_H_ */

@@ -44,6 +44,13 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 #define BOOT_ADV 1
 #define BOOT_ADV_BPM 72U
 
+/*
+ * With BOOT_ADV: 1 sends the packet on one select line via SPIM3 (gapless,
+ * double sideband); 0 uses the QSPI four-load path (single sideband, but
+ * QSPI splits the packet into 256-byte pages with ~25 us gaps).
+ */
+#define BOOT_ADV_DSB 1
+
 int main(void)
 {
 	int err;
@@ -57,7 +64,8 @@ int main(void)
 	(void)switch_ctrl_set_period_ms(BOOT_PERIOD_MS);
 
 	if (BOOT_ADV) {
-		err = switch_ctrl_adv_start(BOOT_ADV_BPM);
+		err = BOOT_ADV_DSB ? switch_ctrl_dsb_adv_start(BOOT_ADV_BPM)
+				   : switch_ctrl_adv_start(BOOT_ADV_BPM);
 		if (err < 0) {
 			LOG_ERR("boot adv failed (%d)", err);
 		} else {
