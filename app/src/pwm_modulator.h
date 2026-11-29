@@ -1,0 +1,103 @@
+/*
+ * Bitstream -> PWM sequence for SSB backscatter, two edges per PWM period.
+ *
+ * Same idea as modulator.h (rotate through the four SP4T loads at
+ * 2.4 MHz +/- 250 kHz), but the switch codes come out of the PWM peripheral
+ * instead of QSPI, because QSPI breaks every write into 256/512-byte flash
+ * pages and the gaps corrupt the packet. PWM streams its EasyDMA buffer
+ * without any breaks.
+ *
+ * Each PWM channel can change level twice per period: once when the period
+ * starts (the start level is set per value by its polarity bit) and once at
+ * its compare value. Because the codes are in Gray order, every step of the
+ * rotation moves exactly one of Mod_Sel0/Mod_Sel1, so one PWM period carries
+ * two steps:
+ *
+ *   period start   step k     (one line changes as the new period begins)
+ *   compare        step k+1   (the other line changes mid-period)
+ *
+ * The decoder runs in WaveForm mode, so every value also sets that period's
+ * length (COUNTERTOP). Periods are therefore whatever the rotation needs,
+ * on a 62.5 ns grid (16 MHz).
+ *
+ * Fastest rotation: a period is at least 3 ticks, so two steps take at least
+ * 187.5 ns and a full rotation 375 ns, i.e. 2.67 MHz. Bit 1 (2.65 MHz) just
+ * fits.
+ *
+ * This file has no Zephyr dependencies so it can be compiled and tested on a
+ * host as-is.
+ */
+
+#ifndef PWM_MODULATOR_H_
+#define PWM_MODULATOR_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+/** PWM base clock the sequences are built for (PRESCALER DIV_1). */
+#define PWM_MOD_CLK_HZ 16000000U
+
+/** PWM clocks per 1 us BLE bit. */
+#define PWM_MOD_TICKS_PER_BIT 16U
+
+/** Shortest period the PWM accepts (COUNTERTOP minimum). */
+#define PWM_MOD_MIN_TOP 3U
+
+/** Idle-code ticks before the first bit and after the rotation returns to 0 deg. */
+#define PWM_MOD_LEAD_IN_TICKS 16U
+#define PWM_MOD_LEAD_OUT_TICKS 16U
+
+/*
+ * Bit 15 of each channel value: set means the channel is high from the start
+ * of the period until the counter reaches the compare value, then low.
+ * Clear means low, then high. (Same encoding as Zephyr's pwm_nrfx driver.)
+ */
+#define PWM_MOD_POLARITY_HIGH_FIRST 0x8000U
+
+/**
+ * One PWM period in WaveForm decoder mode. Layout matches the PWM's
+ * {COMP0, COMP1, COMP2, COUNTERTOP} half-words: channel 0 drives Mod_Sel0,
+ * channel 1 drives Mod_Sel1, channel 2 is unused.
+ */
+struct pwm_mod_period {
+	uint16_t sel0;
+	uint16_t sel1;
+	uint16_t unused;
+	uint16_t top;
+};
+
+/**
+ * Number of periods pwm_modulator_build() needs for @p nbits bits, usable
+ * for sizing static buffers. At most 4 * 2.65 MHz * 1 us = 10.6 steps per
+ * bit, two per period, so 6 periods per bit is safe; the 8 cover lead-in,
+ * the return to 0 deg, lead-out and the final idle period. A full 376-bit
+ * advertising packet actually uses ~2000 periods (16 KB).
+ */
+#define PWM_MOD_MAX_PERIODS(nbits) ((nbits) * 6U + 8U)
+
+/** Function form of PWM_MOD_MAX_PERIODS(). */
+size_t pwm_modulator_max_periods(size_t nbits);
+
+/**
+ * Turn a bitstream into a PWM WaveForm sequence.
+ *
+ * @p bits is read in BLE on-air order: bit 0 of bits[0] first, LSB first
+ * within each byte. Phase runs continuously across bit boundaries.
+ *
+ * The sequence starts on MOD_CODE_IDLE, keeps rotating after the last bit
+ * until it is back on 0 degrees (so it never jumps two lines at once), and
+ * ends with a constant idle period. The PWM repeats the last period until it
+ * is stopped, so that one must not have any edges.
+ *
+ * @param bits     Packed bitstream.
+ * @param nbits    Number of bits to send.
+ * @param out      Output periods, at least pwm_modulator_max_periods(nbits).
+ * @param out_max  Size of @p out in periods.
+ *
+ * @return Number of periods written, or -EINVAL if @p nbits is 0 or @p out
+ *         is too small.
+ */
+int pwm_modulator_build(const uint8_t *bits, size_t nbits,
+			struct pwm_mod_period *out, size_t out_max);
+
+#endif /* PWM_MODULATOR_H_ */

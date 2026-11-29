@@ -6,18 +6,17 @@
  *   SPDT  (CTRL_SPDT)          antenna -> rectifier (harvest) or -> SP4T
  *   SP4T  (Mod_Sel1:Mod_Sel0)  which of the 0/90/180/270 degree loads
  *
- * Two modes:
+ * Three modes:
  *
  *   static   Mod_Sel0/1 are plain GPIO outputs holding one load, and the
- *            SPDT is held wherever the last command put it. QSPI is shut
- *            down, because it does not hold its pins between bursts.
+ *            SPDT is held wherever the last command put it.
  *
  *   cycle    Like static, but main() steps the SP4T to the next load
  *            (0 -> 90 -> 180 -> 270 -> 0) every burst period, with the SPDT
  *            held on the SP4T.
  *
- *   pattern  QSPI owns Mod_Sel0/1 and main() fires the loaded burst every
- *            few ms (see switch_ctrl_burst()): either the scope test pattern
+ *   pattern  main() fires the loaded burst every few ms on PWM1, which
+ *            owns Mod_Sel0/1 only while a burst plays (see switch_ctrl_burst()): either the scope test pattern
  *            or a real advertising packet. The SPDT goes to the SP4T for
  *            each burst and back to harvest in between, as it will in the
  *            real firmware.
@@ -73,14 +72,14 @@ int switch_ctrl_spdt_level(uint32_t level);
 int switch_ctrl_cycle_start(void);
 
 /**
- * Modulate a bitstream into the burst buffer, hand Mod_Sel0/1 to QSPI and
- * enter pattern mode. Replaces whatever burst was loaded before.
+ * Modulate a bitstream into the PWM burst buffer and enter pattern mode.
+ * Replaces whatever burst was loaded before.
  *
- * @param bits  Packed bitstream, LSB first (see modulator_build()).
+ * @param bits  Packed bitstream, LSB first (see pwm_modulator_build()).
  * @param nbits Number of bits.
  *
- * @return Burst length in bytes, or a negative errno from modulator_build()
- *         or qspi_pattern_init(). On failure the tag is left in harvest.
+ * @return Burst length in PWM periods, or a negative errno from
+ *         pwm_modulator_build(). On failure the tag is left in harvest.
  */
 int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
 
@@ -90,7 +89,7 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
  * load instead.
  *
  * @return 0 if a burst was sent or the load stepped, -EAGAIN when in static
- *         mode (nothing to do), otherwise whatever qspi_pattern_burst()
+ *         mode (nothing to do), otherwise whatever pwm_pattern_send()
  *         returned.
  */
 int switch_ctrl_burst(void);

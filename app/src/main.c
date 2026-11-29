@@ -1,10 +1,11 @@
 /*
  * Capstone framework: nRF52840 DK
  *
- * QSPI driven directly by nrfx as a 4-bit-wide pattern generator at the
- * fastest clock the chip has (SCK up to 32 MHz off HFCLK128M), fed with
- * SP4T switch codes from the modulator. The SPDT keeps the antenna on the
- * rectifier except for the duration of each burst.
+ * PWM1 drives the SP4T (Mod_Sel0/1) from an EasyDMA sequence built by
+ * pwm_modulator.c, two switch steps per PWM period at 16 MHz. (QSPI was
+ * dropped because it splits every write into 256/512-byte flash pages.)
+ * The SPDT keeps the antenna on the rectifier except for the duration of
+ * each burst.
  *
  * Boots in harvest. Use the shell ("sw" + Tab) to hold
  * a reflect load, run the scope test pattern, or send a real advertising

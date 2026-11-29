@@ -14,15 +14,16 @@
 #include "ble_adv.h"
 #include "board_pins.h"
 #include "modulator.h"
-#include "qspi_pattern.h"
+#include "pwm_modulator.h"
+#include "pwm_pattern.h"
 #include "rf_switch.h"
 
 LOG_MODULE_REGISTER(switch_ctrl, LOG_LEVEL_INF);
 
 /*
- * Mod_Sel0/1 are the same pins QSPI uses for IO2/IO3. With
- * MOD_CODE_SHIFT = 2, code bit 0 lands on IO2 and bit 1 on IO3, so static
- * mode drives the SP4T exactly the way the modulator's bursts do.
+ * Mod_Sel0/1 are the pins QSPI used for IO2/IO3. Code bit 0 is Mod_Sel0
+ * (PWM channel 0) and bit 1 is Mod_Sel1 (PWM channel 1), so static mode
+ * drives the SP4T exactly the way the PWM bursts do.
  */
 #define SW_PIN_SEL0 PIN_QSPI_IO2
 #define SW_PIN_SEL1 PIN_QSPI_IO3
@@ -48,8 +49,8 @@ static enum sw_mode mode = SW_MODE_STATIC;
 static uint8_t held_code = MOD_CODE_IDLE;
 static uint32_t spdt_level = SPDT_HARVEST_LEVEL;
 
-// Switch codes for the current pattern, ready for qspi_pattern_burst()
-static uint8_t burst_buf[QSPI_PATTERN_MAX_BURST];
+// PWM periods for the current pattern, ready for pwm_pattern_send()
+static struct pwm_mod_period burst_buf[PWM_MOD_MAX_PERIODS(8U * BLE_ADV_PACKET_MAX)];
 static size_t burst_len;
 
 /*
@@ -132,13 +133,10 @@ static void gpio_take_pins(uint8_t code)
 // Call with sw_lock held. Gives Mod_Sel0/1 back to GPIO on the held load
 static void pattern_stop_locked(void)
 {
-	if (mode == SW_MODE_PATTERN) {
-		// nrfx_qspi_uninit() disconnects the pins; GPIO takes them back
-		qspi_pattern_stop();
-		gpio_take_pins(held_code);
-	}
-
-	// Cycling already drives the pins as GPIO; just stop stepping
+	/*
+	 * The PWM only owns the pins during a burst, and cycling drives them
+	 * as GPIO, so there is nothing to hand back; just stop.
+	 */
 	mode = SW_MODE_STATIC;
 }
 
@@ -155,6 +153,9 @@ int switch_ctrl_init(void)
 	k_mutex_lock(&sw_lock, K_FOREVER);
 
 	err = rf_switch_init();
+	if (err == 0) {
+		err = pwm_pattern_init();
+	}
 	spdt_level = SPDT_HARVEST_LEVEL;
 	gpio_take_pins(MOD_CODE_IDLE);
 	held_code = MOD_CODE_IDLE;
@@ -237,11 +238,13 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	// Bursts route the antenna themselves; between them it harvests
 	harvest_locked();
 
-	len = modulator_build(bits, nbits, burst_buf, sizeof(burst_buf));
+	// Each burst starts on the idle code, so GPIO must hold it in between
+	held_code = MOD_CODE_IDLE;
+	gpio_write_code(held_code);
+
+	len = pwm_modulator_build(bits, nbits, burst_buf, ARRAY_SIZE(burst_buf));
 	if (len < 0) {
 		err = len;
-	} else if (mode != SW_MODE_PATTERN) {
-		err = qspi_pattern_init(NRF_QSPI_FREQ_DIV1);
 	}
 
 	if (err == 0) {
@@ -264,7 +267,7 @@ int switch_ctrl_burst(void)
 
 	if (mode == SW_MODE_PATTERN) {
 		rf_switch_modulate();
-		err = qspi_pattern_burst(burst_buf, burst_len);
+		err = pwm_pattern_send(burst_buf, burst_len);
 		rf_switch_harvest();
 	} else if (mode == SW_MODE_CYCLE) {
 		held_code = next_code(held_code);
@@ -369,8 +372,8 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 		return len;
 	}
 
-	shell_print(sh, "running %u bit test pattern (%d bytes); SPDT goes to "
-		    "SP4T for each burst", 8U * sizeof(test_bits), len);
+	shell_print(sh, "running %u bit test pattern (%d PWM periods); SPDT goes "
+		    "to SP4T for each burst", 8U * sizeof(test_bits), len);
 
 	return 0;
 }
@@ -413,7 +416,7 @@ static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 	}
 
 	shell_print(sh, "sending advertising packet: %lu bpm, channel %u, "
-		    "%d bytes = %d bits (~%d us on air), %d byte burst",
+		    "%d bytes = %d bits (~%d us on air), %d PWM periods",
 		    bpm, ADV_CHANNEL, pkt_len, 8 * pkt_len, 8 * pkt_len, len);
 	shell_print(sh, "carrier must be at 2423.6 MHz for the receiver on "
 		    "2426 MHz");
@@ -442,8 +445,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	k_mutex_lock(&sw_lock, K_FOREVER);
 
 	if (mode == SW_MODE_PATTERN) {
-		shell_print(sh, "pattern: %u byte burst, SPDT on SP4T only during "
-			    "bursts", burst_len);
+		shell_print(sh, "pattern: %u PWM period burst, SPDT on SP4T only "
+			    "during bursts", burst_len);
 	} else if (mode == SW_MODE_CYCLE) {
 		shell_print(sh, "cycle: SPDT on SP4T, stepping through the four "
 			    "loads, now on %s", code_name(held_code));
