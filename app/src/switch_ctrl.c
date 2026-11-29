@@ -773,6 +773,44 @@ static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_pairtone(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long hz;
+	char *end;
+	int len;
+
+	hz = strtoul(argv[1], &end, 0);
+	if (*end != '\0' || hz == 0U || hz > PWM_MOD_CLK_HZ / 6U) {
+		shell_error(sh, "hz must be 1..%u", PWM_MOD_CLK_HZ / 6U);
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	harvest_locked();
+	held_code = MOD_CODE_IDLE;
+	gpio_write_code(held_code);
+	len = pwm_modulator_build_grouped_pair_tone((uint32_t)hz, dsb_line, dsb_other,
+						    grp_buf, ARRAY_SIZE(grp_buf) / 2U);
+	if (len > 0) {
+		burst_len = (size_t)len;
+		burst_grouped = true;
+		burst_dsb = true;
+		mode = SW_MODE_PATTERN;
+	}
+	k_mutex_unlock(&sw_lock);
+
+	if (len < 0) {
+		shell_error(sh, "build failed (%d)", len);
+		return len;
+	}
+
+	shell_print(sh, "pair tone %lu Hz on Mod_Sel%u (Mod_Sel%u = %u): %d periods (%u us) every %u ms",
+		    hz, dsb_line, 1U - dsb_line, dsb_other, len,
+		    (unsigned int)(len * PWM_MOD_GROUPED_TOP / 16U), switch_ctrl_period_ms());
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -814,6 +852,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(pairtone, NULL, "Square wave on the sw dsbpair pair: pairtone <hz>",
+		      cmd_pairtone, 2, 0),
 	SHELL_CMD_ARG(dsbpair, NULL, "Pick the DSB load pair: dsbpair <toggling line 0|1> <other line 0|1>",
 		      cmd_dsbpair, 1, 2),
 	SHELL_CMD_ARG(pwmmode, NULL, "Show or set how new patterns are built: pwmmode [grp|dsb|wave]",

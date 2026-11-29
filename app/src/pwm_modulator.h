@@ -149,4 +149,13 @@ int pwm_modulator_build_grouped_dsb_pair(const uint8_t *bits, size_t nbits,
 					 unsigned int line, unsigned int other,
 					 uint16_t *out, size_t out_max_periods);
 
+/**
+ * Square wave at @p hz (1..PWM_MOD_CLK_HZ/6) on one select line, the other
+ * held (same @p line / @p other meaning as the DSB pair builder), filling
+ * the buffer. Grouped periods, ends on the idle period.
+ */
+int pwm_modulator_build_grouped_pair_tone(uint32_t hz, unsigned int line,
+					  unsigned int other, uint16_t *out,
+					  size_t out_max_periods);
+
 #endif /* PWM_MODULATOR_H_ */

@@ -104,7 +104,8 @@ int switch_ctrl_adv_start(uint8_t bpm);
 
 /** Gap between bursts in pattern mode, in ms. */
 #define SWITCH_CTRL_PERIOD_DEFAULT_MS 10U
-#define SWITCH_CTRL_PERIOD_MIN_MS 1U
+/* 0 = back-to-back bursts (~30 us gap so the shell still runs). */
+#define SWITCH_CTRL_PERIOD_MIN_MS 0U
 #define SWITCH_CTRL_PERIOD_MAX_MS 1000U
 
 /** Set the gap main() leaves between bursts. @return 0 or -EINVAL. */

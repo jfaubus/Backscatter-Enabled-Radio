@@ -410,3 +410,61 @@ int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
 						    out_max_periods);
 }
 
+
+/*
+ * Constant-rate square wave on one select line (the other held), for
+ * measuring how each load pair handles fast switching: the sideband at
+ * carrier + hz should keep its level as hz rises unless a load settles
+ * slowly.
+ */
+struct tone_gen {
+	uint8_t base;
+	uint8_t mask;
+	uint32_t inc;
+	uint32_t phase;
+	uint32_t ticks;
+	uint32_t t;
+};
+
+static bool tone_next(void *ctx, uint8_t *code)
+{
+	struct tone_gen *g = ctx;
+	uint32_t total = PWM_MOD_LEAD_IN_TICKS + g->ticks + PWM_MOD_LEAD_OUT_TICKS;
+
+	if (g->t >= total) {
+		return false;
+	}
+	if (g->t < PWM_MOD_LEAD_IN_TICKS || g->t >= PWM_MOD_LEAD_IN_TICKS + g->ticks) {
+		*code = g->base;
+	} else {
+		*code = (g->phase >> 31) ? (uint8_t)(g->base | g->mask) : g->base;
+		g->phase += g->inc;
+	}
+	g->t++;
+	return true;
+}
+
+int pwm_modulator_build_grouped_pair_tone(uint32_t hz, unsigned int line,
+					  unsigned int other, uint16_t *out,
+					  size_t out_max_periods)
+{
+	struct tone_gen g = {
+		.base = (uint8_t)((other & 1U) << (line ? 0U : 1U)),
+		.mask = (uint8_t)(1U << (line & 1U)),
+	};
+	size_t ticks;
+
+	// Same-line changes must stay >= 3 ticks apart: hz <= 16 MHz / 6
+	if (line > 1U || other > 1U || hz == 0U || hz > PWM_MOD_CLK_HZ / 6U ||
+	    out_max_periods < 3U) {
+		return -EINVAL;
+	}
+
+	g.inc = (uint32_t)(((uint64_t)hz << 32) / PWM_MOD_CLK_HZ);
+	// Fill the buffer, leaving room for lead-in/out and the idle period
+	ticks = (out_max_periods - 2U) * PWM_MOD_GROUPED_TOP;
+	ticks -= PWM_MOD_LEAD_IN_TICKS + PWM_MOD_LEAD_OUT_TICKS;
+	g.ticks = (uint32_t)ticks;
+
+	return pack_grouped(tone_next, &g, out, out_max_periods);
+}

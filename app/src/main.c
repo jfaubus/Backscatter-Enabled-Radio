@@ -68,7 +68,12 @@ int main(void)
 			switch_ctrl_harvest();
 		}
 
-		k_msleep(switch_ctrl_period_ms());
+		if (switch_ctrl_period_ms() == 0U) {
+			// Back-to-back: one tick (~30 us) is enough for the shell
+			k_usleep(30);
+		} else {
+			k_msleep(switch_ctrl_period_ms());
+		}
 	}
 
 	return 0;
