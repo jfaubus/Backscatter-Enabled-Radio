@@ -36,6 +36,14 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
  */
 #define BOOT_CYCLE_S 30U
 
+/*
+ * Nonzero: boot straight into sending the heart-rate advertising packet
+ * (BOOT_ADV_BPM, channel 38), so the over-the-air test keeps running across
+ * resets and without the debugger. Takes priority over BOOT_CYCLE_S.
+ */
+#define BOOT_ADV 1
+#define BOOT_ADV_BPM 72U
+
 int main(void)
 {
 	int err;
@@ -48,7 +56,16 @@ int main(void)
 
 	(void)switch_ctrl_set_period_ms(BOOT_PERIOD_MS);
 
-	if (BOOT_CYCLE_S != 0U) {
+	if (BOOT_ADV) {
+		err = switch_ctrl_adv_start(BOOT_ADV_BPM);
+		if (err < 0) {
+			LOG_ERR("boot adv failed (%d)", err);
+		} else {
+			LOG_INF("sending adv packet (%u bpm, ch 38), %d byte bursts "
+				"every %u ms; carrier must be at 2423.6 MHz",
+				BOOT_ADV_BPM, err, switch_ctrl_period_ms());
+		}
+	} else if (BOOT_CYCLE_S != 0U) {
 		err = switch_ctrl_cycle_start(BOOT_CYCLE_S);
 		if (err < 0) {
 			LOG_ERR("boot cycle failed (%d)", err);
@@ -79,7 +96,12 @@ int main(void)
 		 * ordinary advertising interval; "sw period" shortens it for a
 		 * denser spectrum during tone tests.
 		 */
-		k_msleep(switch_ctrl_period_ms());
+		if (switch_ctrl_period_ms() == 0U) {
+			// Back-to-back: one tick (~30 us) is enough for the shell
+			k_usleep(30);
+		} else {
+			k_msleep(switch_ctrl_period_ms());
+		}
 	}
 
 	return 0;

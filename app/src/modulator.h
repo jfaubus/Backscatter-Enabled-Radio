@@ -29,11 +29,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** QSPI SCK frequency the tables are built for (NRF_QSPI_FREQ_DIV1). */
-#define MOD_SCK_HZ 32000000U
+/*
+ * QSPI SCK divider the tables are built for: SCK = 32 MHz / MOD_SCK_DIV.
+ *
+ * 2 (16 MHz) is the default because the switch path on the tag PCB stops
+ * following the burst at 32 MHz (modulation collapses ~50 dB in conducted
+ * tests while 16 MHz and below are clean). Ideal-switch simulation of the
+ * BLE packet shows no demodulation penalty at 16 MHz; the costs are extra
+ * out-of-channel spurs (~-13 dBc at -0.8/-4.0/+8.8 MHz) and more energy at
+ * the image. Set to 1 to go back to 32 MHz once that is understood.
+ */
+#ifndef MOD_SCK_DIV
+#define MOD_SCK_DIV 2U
+#endif
+
+#if (MOD_SCK_DIV != 1U) && (MOD_SCK_DIV != 2U)
+#error "MOD_SCK_DIV must be 1 (32 MHz) or 2 (16 MHz): ticks per bit must stay a whole number >= 16"
+#endif
+
+/** QSPI SCK frequency the tables are built for. */
+#define MOD_SCK_HZ (32000000U / MOD_SCK_DIV)
 
 /** QSPI SCK clocks per 1 us BLE bit. */
-#define MOD_TICKS_PER_BIT 32U
+#define MOD_TICKS_PER_BIT (32U / MOD_SCK_DIV)
 
 /** Frequency shift of the reflected signal and BLE's GFSK deviation. */
 #define MOD_SHIFT_HZ 2400000U
@@ -133,5 +151,18 @@ int modulator_build(const uint8_t *bits, size_t nbits,
  *         MOD_TONE_MAX_HZ, or a buffer smaller than 4 bytes.
  */
 int modulator_build_tone(int32_t shift_hz, uint8_t *out, size_t out_size);
+
+/**
+ * Set which SP4T code is used for each rotation state (0, 90, 180, 270 deg).
+ * Defaults to MOD_CODE_PHASE_0..270. Affects bursts built after the call.
+ *
+ * @param codes Four distinct codes, 0..3, in rotation order.
+ *
+ * @return 0 on success, -EINVAL if @p codes is not a permutation of 0..3.
+ */
+int modulator_set_order(const uint8_t codes[4]);
+
+/** Copy out the current rotation order (see modulator_set_order()). */
+void modulator_get_order(uint8_t codes[4]);
 
 #endif /* MODULATOR_H_ */

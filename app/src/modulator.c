@@ -2,8 +2,11 @@
 
 #include <errno.h>
 
-// Indexed by rotation state: 0 -> 90 -> 180 -> 270 degrees
-static const uint8_t phase_codes[4] = {
+/*
+ * Indexed by rotation state: 0 -> 90 -> 180 -> 270 degrees. Settable at
+ * runtime (modulator_set_order()) to find the PCB's port-to-load wiring.
+ */
+static uint8_t phase_codes[4] = {
 	MOD_CODE_PHASE_0,
 	MOD_CODE_PHASE_90,
 	MOD_CODE_PHASE_180,
@@ -111,4 +114,29 @@ int modulator_build_tone(int32_t shift_hz, uint8_t *out, size_t out_size)
 	}
 
 	return (int)len;
+}
+
+int modulator_set_order(const uint8_t codes[4])
+{
+	uint8_t seen = 0;
+
+	for (size_t i = 0; i < 4U; i++) {
+		if (codes[i] > 3U || (seen & (1U << codes[i])) != 0U) {
+			return -EINVAL;
+		}
+		seen |= (uint8_t)(1U << codes[i]);
+	}
+
+	for (size_t i = 0; i < 4U; i++) {
+		phase_codes[i] = codes[i];
+	}
+
+	return 0;
+}
+
+void modulator_get_order(uint8_t codes[4])
+{
+	for (size_t i = 0; i < 4U; i++) {
+		codes[i] = phase_codes[i];
+	}
 }

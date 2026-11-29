@@ -68,6 +68,13 @@ static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
 
 // Switch codes for the current pattern, ready for qspi_pattern_burst()
 static uint8_t burst_buf[QSPI_PATTERN_MAX_BURST];
+
+/*
+ * QSPI SCK divider for pattern mode. Starts at the divider the burst tables
+ * are built for (MOD_SCK_DIV); any other clock plays the same buffer faster
+ * or slower, so every output frequency scales by SCK / MOD_SCK_HZ.
+ */
+static nrf_qspi_frequency_t sck_div = (nrf_qspi_frequency_t)(MOD_SCK_DIV - 1U);
 static size_t burst_len;
 
 /*
@@ -279,7 +286,7 @@ static int pattern_enter_locked(int len)
 	if (len < 0) {
 		err = len;
 	} else if (mode != SW_MODE_PATTERN) {
-		err = qspi_pattern_init(NRF_QSPI_FREQ_DIV1);
+		err = qspi_pattern_init(sck_div);
 	}
 
 	if (err == 0) {
@@ -460,6 +467,27 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+int switch_ctrl_adv_start(uint8_t bpm)
+{
+	uint8_t ad[BLE_ADV_DATA_MAX];
+	uint8_t pkt[BLE_ADV_PACKET_MAX];
+	int ad_len;
+	int pkt_len;
+
+	ad_len = ble_adv_hr_data(bpm, ad, sizeof(ad));
+	if (ad_len < 0) {
+		return ad_len;
+	}
+
+	pkt_len = ble_adv_build(adv_addr, ad, (size_t)ad_len, ADV_CHANNEL,
+				pkt, sizeof(pkt));
+	if (pkt_len < 0) {
+		return pkt_len;
+	}
+
+	return switch_ctrl_pattern_start(pkt, 8U * (size_t)pkt_len);
+}
+
 static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t ad[BLE_ADV_DATA_MAX];
@@ -598,6 +626,111 @@ static int cmd_cycle(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+// Time one burst of the loaded pattern with the 64 MHz DWT cycle counter
+static int cmd_burstus(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t t0, t1;
+	size_t len;
+	int err;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	if (mode != SW_MODE_PATTERN) {
+		k_mutex_unlock(&sw_lock);
+		shell_error(sh, "no pattern loaded (run sw tone / sw adv first)");
+		return -EAGAIN;
+	}
+	len = burst_len;
+	rf_switch_modulate();
+	t0 = DWT->CYCCNT;
+	err = qspi_pattern_burst(burst_buf, burst_len);
+	t1 = DWT->CYCCNT;
+	rf_switch_harvest();
+	k_mutex_unlock(&sw_lock);
+
+	shell_print(sh, "burst %u bytes: %u us measured, %u us of payload at %u Hz "
+		    "(err %d, %u pages of 256 B)", len,
+		    (unsigned int)((t1 - t0) / 64U),
+		    (unsigned int)((2ULL * len * 1000000ULL) / qspi_pattern_sck_hz(sck_div)),
+		    qspi_pattern_sck_hz(sck_div), err, (unsigned int)((len + 255U) / 256U));
+
+	return 0;
+}
+
+static int cmd_sck(const struct shell *sh, size_t argc, char **argv)
+{
+	int err = 0;
+
+	if (argc > 1) {
+		char *end;
+		unsigned long div = strtoul(argv[1], &end, 0);
+
+		if (*end != '\0' || div < 1U || div > 16U) {
+			shell_error(sh, "divider must be 1..16 (SCK = 32 MHz / div)");
+			return -EINVAL;
+		}
+
+		k_mutex_lock(&sw_lock, K_FOREVER);
+		sck_div = (nrf_qspi_frequency_t)(div - 1U);
+		if (mode == SW_MODE_PATTERN) {
+			err = qspi_pattern_set_freq(sck_div);
+		}
+		k_mutex_unlock(&sw_lock);
+
+		if (err != 0) {
+			shell_error(sh, "set_freq failed (%d)", err);
+			return err;
+		}
+	}
+
+	shell_print(sh, "QSPI SCK %u Hz (div %u); tables built for %u Hz, so "
+		    "output frequencies are x%u/%u", qspi_pattern_sck_hz(sck_div),
+		    (unsigned int)sck_div + 1U, MOD_SCK_HZ, (unsigned int)MOD_SCK_DIV,
+		    (unsigned int)sck_div + 1U);
+
+	return 0;
+}
+
+static int cmd_order(const struct shell *sh, size_t argc, char **argv)
+{
+	uint8_t codes[4];
+
+	if (argc == 5) {
+		for (size_t i = 0; i < 4U; i++) {
+			char *end;
+			unsigned long c = strtoul(argv[1 + i], &end, 0);
+
+			if (*end != '\0' || c > 3U) {
+				shell_error(sh, "codes must be 0..3");
+				return -EINVAL;
+			}
+			codes[i] = (uint8_t)c;
+		}
+
+		if (modulator_set_order(codes) != 0) {
+			shell_error(sh, "codes must be 4 distinct values 0..3");
+			return -EINVAL;
+		}
+	} else if (argc != 1) {
+		shell_error(sh, "usage: sw order [c0 c90 c180 c270]");
+		return -EINVAL;
+	}
+
+	modulator_get_order(codes);
+	shell_print(sh, "rotation order (Mod_Sel1:Mod_Sel0): %u -> %u -> %u -> %u",
+		    codes[0], codes[1], codes[2], codes[3]);
+	if (argc == 5) {
+		shell_print(sh, "re-run sw tone / sw adv to rebuild the burst");
+	}
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -643,6 +776,12 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      "period [ms]", cmd_period, 1, 1),
 	SHELL_CMD_ARG(cycle, NULL, "Rotate through all 4 loads: cycle [seconds]",
 		      cmd_cycle, 1, 1),
+	SHELL_CMD_ARG(burstus, NULL, "Time one burst of the loaded pattern",
+		      cmd_burstus, 1, 0),
+	SHELL_CMD_ARG(sck, NULL, "Show or set the QSPI clock divider (scales all "
+		      "output frequencies): sck [1-16]", cmd_sck, 1, 1),
+	SHELL_CMD_ARG(order, NULL, "Show or set the rotation's SP4T code order: "
+		      "order [c0 c90 c180 c270]", cmd_order, 1, 4),
 	SHELL_CMD_ARG(status, NULL, "Show the current switch state", cmd_status, 1, 0),
 	SHELL_SUBCMD_SET_END
 );

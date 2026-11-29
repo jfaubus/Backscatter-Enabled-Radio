@@ -29,10 +29,16 @@
  *   sw tone [hz] [up|down]    unmodulated SSB shift: constant-rate rotation,
  *                             carrier +hz (up, default) or -hz (down);
  *                             default 2.4 MHz
- *   sw period [ms]            show or set the gap between bursts (1..1000)
+ *   sw period [ms]            show or set the gap between bursts (0..1000;
+ *                             0 = back-to-back)
  *   sw cycle [seconds]      rotate 0 -> 90 -> 180 -> 270 deg, holding each
  *                             load for [seconds] (default 30); any other sw
  *                             command stops it
+ *   sw order [c0 c90 c180 c270]  show or set the SP4T code used for each
+ *                             rotation state (default 0 1 3 2); rebuilds
+ *                             on the next sw tone / sw adv
+ *   sw sck [1-16]             show or set the QSPI SCK divider (32 MHz/div);
+ *                             tone/packet frequencies scale by 1/div
  *   sw status                 print the current state
  *
  * main() starts a lower-sideband tone at boot (see BOOT_TONE_HZ in main.c).
@@ -105,9 +111,22 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
  */
 int switch_ctrl_tone_start(int32_t shift_hz);
 
+/**
+ * Build the heart-rate advertising packet (channel 38, same address and data
+ * as "sw adv") and start sending it in pattern mode.
+ *
+ * @return Burst length in bytes, or a negative errno. On failure the tag is
+ *         left in harvest.
+ */
+int switch_ctrl_adv_start(uint8_t bpm);
+
 /** Gap between bursts in pattern mode. */
 #define SWITCH_CTRL_PERIOD_DEFAULT_MS 10U
-#define SWITCH_CTRL_PERIOD_MIN_MS 1U
+/*
+ * 0 = back-to-back bursts (~30 us gap so the shell still runs): a near-
+ * continuous tone for spectrum measurements.
+ */
+#define SWITCH_CTRL_PERIOD_MIN_MS 0U
 #define SWITCH_CTRL_PERIOD_MAX_MS 1000U
 
 /**
