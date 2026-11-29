@@ -63,6 +63,26 @@ static uint16_t grp_buf[2U * PWM_MOD_GROUPED_MAX_PERIODS(8U * BLE_ADV_PACKET_MAX
 static bool use_grouped = true;
 static bool burst_grouped;
 
+// Gap main() leaves between bursts; "sw period" changes it
+static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
+
+int switch_ctrl_set_period_ms(uint32_t period_ms)
+{
+	if (period_ms < SWITCH_CTRL_PERIOD_MIN_MS ||
+	    period_ms > SWITCH_CTRL_PERIOD_MAX_MS) {
+		return -EINVAL;
+	}
+
+	atomic_set(&burst_period_ms, (atomic_val_t)period_ms);
+
+	return 0;
+}
+
+uint32_t switch_ctrl_period_ms(void)
+{
+	return (uint32_t)atomic_get(&burst_period_ms);
+}
+
 /*
  * Scope test bitstream, sent LSB first: 8 ones, 8 zeros, then 1010... for
  * 16 bits. Mod_Sel1:Mod_Sel0 should step 00 -> 01 -> 11 -> 10 with each
@@ -688,6 +708,25 @@ static int cmd_pwmmode(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_period(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long ms;
+	char *end;
+
+	if (argc > 1) {
+		ms = strtoul(argv[1], &end, 0);
+		if (*end != '\0' || switch_ctrl_set_period_ms((uint32_t)ms) != 0) {
+			shell_error(sh, "period must be %u..%u ms",
+				    SWITCH_CTRL_PERIOD_MIN_MS, SWITCH_CTRL_PERIOD_MAX_MS);
+			return -EINVAL;
+		}
+	}
+
+	shell_print(sh, "burst period %u ms", switch_ctrl_period_ms());
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -726,6 +765,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
+		      cmd_period, 1, 1),
 	SHELL_CMD_ARG(pwmmode, NULL, "Show or set the PWM decoder for new patterns: pwmmode [grp|wave]",
 		      cmd_pwmmode, 1, 1),
 	SHELL_CMD_ARG(pwmgrp, NULL, "Fixed-length period test, Grouped decoder: pwmgrp <ticks> [periods]",

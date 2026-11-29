@@ -102,4 +102,15 @@ int switch_ctrl_burst(void);
  */
 int switch_ctrl_adv_start(uint8_t bpm);
 
+/** Gap between bursts in pattern mode, in ms. */
+#define SWITCH_CTRL_PERIOD_DEFAULT_MS 10U
+#define SWITCH_CTRL_PERIOD_MIN_MS 1U
+#define SWITCH_CTRL_PERIOD_MAX_MS 1000U
+
+/** Set the gap main() leaves between bursts. @return 0 or -EINVAL. */
+int switch_ctrl_set_period_ms(uint32_t period_ms);
+
+/** Current gap between bursts in ms. */
+uint32_t switch_ctrl_period_ms(void);
+
 #endif /* SWITCH_CTRL_H_ */

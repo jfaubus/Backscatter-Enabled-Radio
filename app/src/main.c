@@ -22,7 +22,11 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 /* 10 ms between bursts keeps the scope easy to trigger, and is an ordinary
  * advertising interval for a phone to pick up.
  */
-#define BURST_PERIOD_MS 10U
+/*
+ * Gap between bursts at boot. 1 ms matches the SPIM3 double-sideband tests
+ * (~1.3 ms per packet); "sw period" changes it at runtime.
+ */
+#define BOOT_PERIOD_MS 1U
 
 /*
  * Nonzero: boot straight into sending the heart-rate advertising packet, so
@@ -41,17 +45,19 @@ int main(void)
 		return err;
 	}
 
+	(void)switch_ctrl_set_period_ms(BOOT_PERIOD_MS);
+
 	if (BOOT_ADV) {
 		err = switch_ctrl_adv_start(BOOT_ADV_BPM);
 		if (err < 0) {
 			LOG_ERR("boot adv failed (%d)", err);
 		} else {
 			LOG_INF("sending adv packet (%u bpm, ch 38), %d PWM periods "
-				"every %u ms", BOOT_ADV_BPM, err, BURST_PERIOD_MS);
+				"every %u ms", BOOT_ADV_BPM, err, switch_ctrl_period_ms());
 		}
 	} else {
 		LOG_INF("SPDT on harvest; \"sw test\" or \"sw adv\" starts bursts "
-			"every %u ms", BURST_PERIOD_MS);
+			"every %u ms", switch_ctrl_period_ms());
 	}
 
 	while (true) {
@@ -62,7 +68,7 @@ int main(void)
 			switch_ctrl_harvest();
 		}
 
-		k_msleep(BURST_PERIOD_MS);
+		k_msleep(switch_ctrl_period_ms());
 	}
 
 	return 0;
