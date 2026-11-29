@@ -341,6 +341,8 @@ int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
  * low. For comparing the PWM peripheral against SPIM3 with one waveform.
  */
 struct dsb_gen {
+	uint8_t base;	// code with the toggling line low
+	uint8_t mask;	// the toggling line's bit
 	const uint8_t *bits;
 	size_t nbits;
 	size_t bit;
@@ -356,14 +358,14 @@ static bool dsb_next(void *ctx, uint8_t *code)
 
 	if (g->lead_in < PWM_MOD_LEAD_IN_TICKS) {
 		g->lead_in++;
-		*code = MOD_CODE_IDLE;
+		*code = g->base;
 		return true;
 	}
 
 	if (g->bit < g->nbits) {
 		unsigned int b = (g->bits[g->bit / 8U] >> (g->bit % 8U)) & 1U;
 
-		*code = (g->phase >> 31) ? MOD_CODE_PHASE_90 : MOD_CODE_PHASE_0;
+		*code = (g->phase >> 31) ? (uint8_t)(g->base | g->mask) : g->base;
 		g->phase += b ? PHASE_INC_ONE : PHASE_INC_ZERO;
 		if (++g->sub == PWM_MOD_TICKS_PER_BIT) {
 			g->sub = 0;
@@ -374,21 +376,37 @@ static bool dsb_next(void *ctx, uint8_t *code)
 
 	if (g->lead_out < PWM_MOD_LEAD_OUT_TICKS) {
 		g->lead_out++;
-		*code = MOD_CODE_IDLE;
+		*code = g->base;
 		return true;
 	}
 
 	return false;
 }
 
-int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
-				    uint16_t *out, size_t out_max_periods)
+int pwm_modulator_build_grouped_dsb_pair(const uint8_t *bits, size_t nbits,
+					 unsigned int line, unsigned int other,
+					 uint16_t *out, size_t out_max_periods)
 {
-	struct dsb_gen g = { .bits = bits, .nbits = nbits };
+	struct dsb_gen g = {
+		.base = (uint8_t)((other & 1U) << (line ? 0U : 1U)),
+		.mask = (uint8_t)(1U << (line & 1U)),
+		.bits = bits,
+		.nbits = nbits,
+	};
 
-	if (nbits == 0U || out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
+	if (line > 1U || other > 1U || nbits == 0U ||
+	    out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
 		return -EINVAL;
 	}
 
 	return pack_grouped(dsb_next, &g, out, out_max_periods);
 }
+
+int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
+				    uint16_t *out, size_t out_max_periods)
+{
+	// Mod_Sel0 toggles, Mod_Sel1 low: the 0 <-> 90 deg pair
+	return pwm_modulator_build_grouped_dsb_pair(bits, nbits, 0U, 0U, out,
+						    out_max_periods);
+}
+

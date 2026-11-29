@@ -65,6 +65,9 @@ static bool burst_grouped;
 // Grouped double-sideband (Mod_Sel0 only, 0/90 deg) instead of four-load SSB
 static bool use_dsb;
 static bool burst_dsb;
+// Which adjacent load pair the DSB pattern uses ("sw dsbpair")
+static unsigned int dsb_line;
+static unsigned int dsb_other;
 
 // Gap main() leaves between bursts; "sw period" changes it
 static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
@@ -276,8 +279,8 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	gpio_write_code(held_code);
 
 	if (use_grouped && use_dsb) {
-		len = pwm_modulator_build_grouped_dsb(bits, nbits, grp_buf,
-						      ARRAY_SIZE(grp_buf) / 2U);
+		len = pwm_modulator_build_grouped_dsb_pair(bits, nbits, dsb_line, dsb_other,
+							   grp_buf, ARRAY_SIZE(grp_buf) / 2U);
 	} else if (use_grouped) {
 		len = pwm_modulator_build_grouped(bits, nbits, grp_buf,
 						  ARRAY_SIZE(grp_buf) / 2U);
@@ -741,6 +744,35 @@ static int cmd_period(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char *const pair_name[2][2] = {
+		{ "0 <-> 90 deg", "270 <-> 180 deg" },	// Mod_Sel0 toggles, Sel1 = 0 / 1
+		{ "0 <-> 270 deg", "90 <-> 180 deg" },	// Mod_Sel1 toggles, Sel0 = 0 / 1
+	};
+
+	if (argc == 3) {
+		char *e1, *e2;
+		unsigned long l = strtoul(argv[1], &e1, 0), o = strtoul(argv[2], &e2, 0);
+
+		if (*e1 != '\0' || *e2 != '\0' || l > 1U || o > 1U) {
+			shell_error(sh, "usage: dsbpair <toggling line 0|1> <other line 0|1>");
+			return -EINVAL;
+		}
+		dsb_line = (unsigned int)l;
+		dsb_other = (unsigned int)o;
+	} else if (argc != 1) {
+		shell_error(sh, "usage: dsbpair <toggling line 0|1> <other line 0|1>");
+		return -EINVAL;
+	}
+
+	shell_print(sh, "DSB pair: Mod_Sel%u toggles, Mod_Sel%u = %u (%s)%s", dsb_line,
+		    1U - dsb_line, dsb_other, pair_name[dsb_line][dsb_other],
+		    argc > 1 ? "; sw pwmmode dsb then sw adv to use it" : "");
+
+	return 0;
+}
+
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -782,6 +814,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(dsbpair, NULL, "Pick the DSB load pair: dsbpair <toggling line 0|1> <other line 0|1>",
+		      cmd_dsbpair, 1, 2),
 	SHELL_CMD_ARG(pwmmode, NULL, "Show or set how new patterns are built: pwmmode [grp|dsb|wave]",
 		      cmd_pwmmode, 1, 1),
 	SHELL_CMD_ARG(pwmgrp, NULL, "Fixed-length period test, Grouped decoder: pwmgrp <ticks> [periods]",
