@@ -27,4 +27,20 @@ int pwm_pattern_init(void);
  */
 int pwm_pattern_send(const struct pwm_mod_period *seq, size_t count);
 
+/** Event timing of one burst, in 64 MHz CPU cycles from SEQSTART0. */
+struct pwm_diag {
+	uint32_t started_cyc;	// SEQSTARTED0
+	uint32_t seqend_cyc;	// SEQEND0: last value read from RAM
+	uint32_t stopped_cyc;	// STOPPED
+	uint32_t periods_at_seqend;	// PWM periods ended by SEQEND0
+	uint32_t periods_at_stop;	// PWM periods ended by STOPPED
+};
+
+/**
+ * Play one burst like pwm_pattern_send(), recording event times and the
+ * number of PWM periods played. Bench diagnostic; borrows TIMER2 + PPI ch 18.
+ */
+int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
+		     struct pwm_diag *d);
+
 #endif /* PWM_PATTERN_H_ */

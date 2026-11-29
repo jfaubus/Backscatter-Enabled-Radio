@@ -6,6 +6,8 @@
 #include <zephyr/logging/log.h>
 
 #include <hal/nrf_pwm.h>
+#include <hal/nrf_timer.h>
+#include <hal/nrf_ppi.h>
 
 #include "board_pins.h"
 #include "hfxo.h"
@@ -92,6 +94,107 @@ int pwm_pattern_send(const struct pwm_mod_period *seq, size_t count)
 	}
 
 	// Give the pins back to GPIO, which holds the idle code
+	nrf_pwm_disable(PWM_REG);
+	nrf_pwm_pins_set(PWM_REG, pins_none);
+
+	return err;
+}
+
+/*
+ * Diagnostic version of pwm_pattern_send(): same setup and stop, but polls
+ * the PWM events itself and timestamps them with the DWT cycle counter, and
+ * counts the PWM periods actually played (PWMPERIODEND -> PPI -> TIMER2 in
+ * counter mode). Bench use only: TIMER2 and PPI channel 18 are borrowed.
+ */
+#define DIAG_TIMER NRF_TIMER2
+#define DIAG_PPI_CH NRF_PPI_CHANNEL18
+
+int pwm_pattern_diag(const struct pwm_mod_period *seq, size_t count,
+		     struct pwm_diag *d)
+{
+	const uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+		PWM_PIN_SEL0,
+		PWM_PIN_SEL1,
+		NRF_PWM_PIN_NOT_CONNECTED,
+		NRF_PWM_PIN_NOT_CONNECTED,
+	};
+	uint32_t t0, now, limit;
+	unsigned int key;
+	int err = 0;
+
+	if (count == 0U || count > PWM_MAX_PERIODS) {
+		return -EINVAL;
+	}
+
+	*d = (struct pwm_diag){0};
+	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+	// Period counter
+	nrf_timer_task_trigger(DIAG_TIMER, NRF_TIMER_TASK_STOP);
+	nrf_timer_mode_set(DIAG_TIMER, NRF_TIMER_MODE_COUNTER);
+	nrf_timer_bit_width_set(DIAG_TIMER, NRF_TIMER_BIT_WIDTH_32);
+	nrf_timer_task_trigger(DIAG_TIMER, NRF_TIMER_TASK_CLEAR);
+	nrf_timer_task_trigger(DIAG_TIMER, NRF_TIMER_TASK_START);
+	nrf_ppi_channel_endpoint_setup(NRF_PPI, DIAG_PPI_CH,
+		nrf_pwm_event_address_get(PWM_REG, NRF_PWM_EVENT_PWMPERIODEND),
+		nrf_timer_task_address_get(DIAG_TIMER, NRF_TIMER_TASK_COUNT));
+	nrf_ppi_channel_enable(NRF_PPI, DIAG_PPI_CH);
+
+	// Same configuration as pwm_pattern_send()
+	nrf_pwm_pins_set(PWM_REG, pins);
+	nrf_pwm_enable(PWM_REG);
+	nrf_pwm_configure(PWM_REG, NRF_PWM_CLK_16MHz, NRF_PWM_MODE_UP,
+			  PWM_MOD_MIN_TOP);
+	nrf_pwm_decoder_set(PWM_REG, NRF_PWM_LOAD_WAVE_FORM, NRF_PWM_STEP_AUTO);
+	nrf_pwm_seq_ptr_set(PWM_REG, 0, (const uint16_t *)seq);
+	nrf_pwm_seq_cnt_set(PWM_REG, 0, (uint16_t)(count * 4U));
+	nrf_pwm_seq_refresh_set(PWM_REG, 0, 0);
+	nrf_pwm_seq_end_delay_set(PWM_REG, 0, 0);
+	nrf_pwm_loop_set(PWM_REG, 0);
+	nrf_pwm_shorts_set(PWM_REG, NRF_PWM_SHORT_SEQEND0_STOP_MASK);
+
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_STOPPED);
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_SEQEND0);
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_SEQSTARTED0);
+	nrf_pwm_event_clear(PWM_REG, NRF_PWM_EVENT_PWMPERIODEND);
+
+	// Interrupts off so the polling loop sees every event promptly
+	key = irq_lock();
+	limit = PWM_STOP_TIMEOUT_US * 64U;
+	t0 = DWT->CYCCNT;
+	nrf_pwm_task_trigger(PWM_REG, NRF_PWM_TASK_SEQSTART0);
+
+	for (;;) {
+		now = DWT->CYCCNT - t0;
+		if (d->started_cyc == 0U &&
+		    nrf_pwm_event_check(PWM_REG, NRF_PWM_EVENT_SEQSTARTED0)) {
+			d->started_cyc = now;
+		}
+		if (d->seqend_cyc == 0U &&
+		    nrf_pwm_event_check(PWM_REG, NRF_PWM_EVENT_SEQEND0)) {
+			d->seqend_cyc = now;
+			nrf_timer_task_trigger(DIAG_TIMER, nrf_timer_capture_task_get(0));
+		}
+		if (nrf_pwm_event_check(PWM_REG, NRF_PWM_EVENT_STOPPED)) {
+			d->stopped_cyc = now;
+			nrf_timer_task_trigger(DIAG_TIMER, nrf_timer_capture_task_get(1));
+			break;
+		}
+		if (now > limit) {
+			nrf_pwm_task_trigger(PWM_REG, NRF_PWM_TASK_STOP);
+			err = -ETIMEDOUT;
+			break;
+		}
+	}
+	irq_unlock(key);
+
+	d->periods_at_seqend = nrf_timer_cc_get(DIAG_TIMER, NRF_TIMER_CC_CHANNEL0);
+	d->periods_at_stop = nrf_timer_cc_get(DIAG_TIMER, NRF_TIMER_CC_CHANNEL1);
+
+	nrf_ppi_channel_disable(NRF_PPI, DIAG_PPI_CH);
+	nrf_timer_task_trigger(DIAG_TIMER, NRF_TIMER_TASK_STOP);
+
 	nrf_pwm_disable(PWM_REG);
 	nrf_pwm_pins_set(PWM_REG, pins_none);
 

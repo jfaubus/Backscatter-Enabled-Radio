@@ -399,6 +399,103 @@ int switch_ctrl_adv_start(uint8_t bpm)
 	return switch_ctrl_pattern_start(pkt, 8U * (size_t)pkt_len);
 }
 
+/*
+ * Fixed-length period test: n identical periods of @p top ticks, each with
+ * an edge at the start (Mod_Sel0) and one mid-period (Mod_Sel1), then one
+ * idle period, played through pwm_pattern_diag(). Shows whether the PWM can
+ * play one value per period at that length.
+ */
+static struct pwm_mod_period top_test_buf[2001];
+
+static int cmd_pwmtop(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long top, n = 200;
+	struct pwm_diag d;
+	char *end;
+	int err;
+
+	top = strtoul(argv[1], &end, 0);
+	if (*end != '\0' || top < PWM_MOD_MIN_TOP || top > 0x7FFFU) {
+		shell_error(sh, "ticks must be %u..32767", PWM_MOD_MIN_TOP);
+		return -EINVAL;
+	}
+	if (argc > 2) {
+		n = strtoul(argv[2], &end, 0);
+		if (*end != '\0' || n == 0U || n > ARRAY_SIZE(top_test_buf) - 1U) {
+			shell_error(sh, "periods must be 1..%u", ARRAY_SIZE(top_test_buf) - 1U);
+			return -EINVAL;
+		}
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		// Sel0: start level alternates (edge at each period start), no mid edge
+		// Sel1: edge at top/2, start level alternates so it stays continuous
+		uint16_t pol = (i & 1U) ? PWM_MOD_POLARITY_HIGH_FIRST : 0U;
+
+		top_test_buf[i] = (struct pwm_mod_period){
+			.sel0 = (uint16_t)(pol ? 0U : PWM_MOD_POLARITY_HIGH_FIRST),
+			.sel1 = (uint16_t)(pol | (top / 2U)),
+			.unused = PWM_MOD_POLARITY_HIGH_FIRST,
+			.top = (uint16_t)top,
+		};
+	}
+	top_test_buf[n] = (struct pwm_mod_period){
+		.sel0 = PWM_MOD_POLARITY_HIGH_FIRST, .sel1 = PWM_MOD_POLARITY_HIGH_FIRST,
+		.unused = PWM_MOD_POLARITY_HIGH_FIRST, .top = 16U,
+	};
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	err = pwm_pattern_diag(top_test_buf, n + 1U, &d);
+	gpio_write_code(held_code);
+	k_mutex_unlock(&sw_lock);
+
+	shell_print(sh, "top %lu: %lu+1 values, %u periods by SEQEND0 (%u.%02u periods/value), "
+		    "SEQEND0 %u us, expected %lu us (err %d)", top, n,
+		    d.periods_at_seqend, (unsigned int)(d.periods_at_seqend / (n + 1U)),
+		    (unsigned int)((d.periods_at_seqend * 100U / (n + 1U)) % 100U),
+		    d.seqend_cyc / 64U, (n * top + 16U) / 16U, err);
+
+	return 0;
+}
+
+// Play one burst with event timestamps and a count of PWM periods played
+static int cmd_pwmdiag(const struct shell *sh, size_t argc, char **argv)
+{
+	struct pwm_diag d;
+	uint32_t ticks = 0;
+	size_t len;
+	int err;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	if (mode != SW_MODE_PATTERN) {
+		k_mutex_unlock(&sw_lock);
+		shell_error(sh, "no pattern loaded (run sw adv first)");
+		return -EAGAIN;
+	}
+	len = burst_len;
+	for (size_t i = 0; i < len; i++) {
+		ticks += burst_buf[i].top;
+	}
+	rf_switch_modulate();
+	err = pwm_pattern_diag(burst_buf, burst_len, &d);
+	rf_switch_harvest();
+	k_mutex_unlock(&sw_lock);
+
+	shell_print(sh, "sequence: %u periods, %u ticks = %u.%02u us at 16 MHz (err %d)",
+		    len, ticks, ticks / 16U, (ticks % 16U) * 100U / 16U, err);
+	shell_print(sh, "SEQSTARTED0 at %u.%02u us", d.started_cyc / 64U,
+		    (d.started_cyc % 64U) * 100U / 64U);
+	shell_print(sh, "SEQEND0     at %u.%02u us, %u periods ended", d.seqend_cyc / 64U,
+		    (d.seqend_cyc % 64U) * 100U / 64U, d.periods_at_seqend);
+	shell_print(sh, "STOPPED     at %u.%02u us, %u periods ended", d.stopped_cyc / 64U,
+		    (d.stopped_cyc % 64U) * 100U / 64U, d.periods_at_stop);
+
+	return 0;
+}
+
 // Time one burst of the loaded pattern with the 64 MHz DWT cycle counter
 static int cmd_burstus(const struct shell *sh, size_t argc, char **argv)
 {
@@ -533,6 +630,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(pwmtop, NULL, "Fixed-length PWM period test: pwmtop <ticks> [periods]",
+		      cmd_pwmtop, 2, 1),
+	SHELL_CMD_ARG(pwmdiag, NULL, "Play one burst with PWM event times and a "
+		      "period count", cmd_pwmdiag, 1, 0),
 	SHELL_CMD_ARG(burstus, NULL, "Time one burst of the loaded pattern",
 		      cmd_burstus, 1, 0),
 	SHELL_CMD_ARG(status, NULL, "Show the current switch state", cmd_status, 1, 0),
