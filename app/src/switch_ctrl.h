@@ -94,4 +94,12 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits);
  */
 int switch_ctrl_burst(void);
 
+/**
+ * Build the heart-rate advertising packet (channel 38, same as "sw adv") and
+ * start sending it.
+ *
+ * @return Number of PWM periods, or a negative errno (tag left in harvest).
+ */
+int switch_ctrl_adv_start(uint8_t bpm);
+
 #endif /* SWITCH_CTRL_H_ */

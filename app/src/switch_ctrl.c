@@ -21,12 +21,12 @@
 LOG_MODULE_REGISTER(switch_ctrl, LOG_LEVEL_INF);
 
 /*
- * Mod_Sel0/1 are the pins QSPI used for IO2/IO3. Code bit 0 is Mod_Sel0
- * (PWM channel 0) and bit 1 is Mod_Sel1 (PWM channel 1), so static mode
- * drives the SP4T exactly the way the PWM bursts do.
+ * Code bit 0 is Mod_Sel0 (PWM channel 0, P0.23 = QSPI IO3) and bit 1 is
+ * Mod_Sel1 (PWM channel 1, P0.22 = IO2), matching pwm_pattern.c, so static
+ * mode drives the SP4T exactly the way the PWM bursts do.
  */
-#define SW_PIN_SEL0 PIN_QSPI_IO2
-#define SW_PIN_SEL1 PIN_QSPI_IO3
+#define SW_PIN_SEL0 PIN_QSPI_IO3
+#define SW_PIN_SEL1 PIN_QSPI_IO2
 
 BUILD_ASSERT((SW_PIN_SEL0 >> 5) == (SW_PIN_SEL1 >> 5),
 	     "Mod_Sel0/1 must share a GPIO port so both change in one write");
@@ -378,6 +378,64 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+int switch_ctrl_adv_start(uint8_t bpm)
+{
+	uint8_t ad[BLE_ADV_DATA_MAX];
+	uint8_t pkt[BLE_ADV_PACKET_MAX];
+	int ad_len;
+	int pkt_len;
+
+	ad_len = ble_adv_hr_data(bpm, ad, sizeof(ad));
+	if (ad_len < 0) {
+		return ad_len;
+	}
+
+	pkt_len = ble_adv_build(adv_addr, ad, (size_t)ad_len, ADV_CHANNEL,
+				pkt, sizeof(pkt));
+	if (pkt_len < 0) {
+		return pkt_len;
+	}
+
+	return switch_ctrl_pattern_start(pkt, 8U * (size_t)pkt_len);
+}
+
+// Time one burst of the loaded pattern with the 64 MHz DWT cycle counter
+static int cmd_burstus(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t t0, t1, ticks = 0;
+	size_t len;
+	int err;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+	k_mutex_lock(&sw_lock, K_FOREVER);
+	if (mode != SW_MODE_PATTERN) {
+		k_mutex_unlock(&sw_lock);
+		shell_error(sh, "no pattern loaded (run sw adv first)");
+		return -EAGAIN;
+	}
+	len = burst_len;
+	for (size_t i = 0; i < len; i++) {
+		ticks += burst_buf[i].top;
+	}
+	rf_switch_modulate();
+	t0 = DWT->CYCCNT;
+	err = pwm_pattern_send(burst_buf, burst_len);
+	t1 = DWT->CYCCNT;
+	rf_switch_harvest();
+	k_mutex_unlock(&sw_lock);
+
+	shell_print(sh, "PWM burst %u periods: %u us measured, %u us of sequence "
+		    "at 16 MHz (err %d)", len, (unsigned int)((t1 - t0) / 64U),
+		    (unsigned int)(ticks / 16U), err);
+
+	return 0;
+}
+
 static int cmd_adv(const struct shell *sh, size_t argc, char **argv)
 {
 	uint8_t ad[BLE_ADV_DATA_MAX];
@@ -475,6 +533,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 	SHELL_CMD_ARG(test, NULL, "Run the modulated test bursts", cmd_test, 1, 0),
 	SHELL_CMD_ARG(adv, NULL, "Send a heart-rate advertising packet: adv [bpm]",
 		      cmd_adv, 1, 1),
+	SHELL_CMD_ARG(burstus, NULL, "Time one burst of the loaded pattern",
+		      cmd_burstus, 1, 0),
 	SHELL_CMD_ARG(status, NULL, "Show the current switch state", cmd_status, 1, 0),
 	SHELL_SUBCMD_SET_END
 );

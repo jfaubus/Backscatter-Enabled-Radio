@@ -26,8 +26,8 @@
  *   P0.17   QSPI CSN   (unconnected)
  *   P0.20   QSPI IO0   (unconnected)
  *   P0.21   QSPI IO1   (unconnected)
- *   P0.22   QSPI IO2 = Mod_Sel0
- *   P0.23   QSPI IO3 = Mod_Sel1
+ *   P0.22   QSPI IO2 = Mod_Sel1 (MSB)
+ *   P0.23   QSPI IO3 = Mod_Sel0 (LSB)
  *   P0.24   CTRL_SPDT  (high drive, set in rf_switch.c)
  */
 / {
@@ -80,4 +80,13 @@
 &lfclk {
     k32src = "rc";
     k32src-accuracy-ppm = <500>;
+};
+
+/*
+ * The DK board definition enables UART0 on P0.05-P0.08 (TX on P0.06 driven
+ * high). The tag PCB uses this firmware too and has its own nets there, so
+ * keep the UART off; the console is on RTT anyway.
+ */
+&uart0 {
+	status = "disabled";
 };

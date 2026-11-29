@@ -1,7 +1,7 @@
 /*
  * Pin map for the RF switch path.
  *
- * The QSPI block drives the SP4T (Mod_Sel0/1 on IO2/IO3) and a GPIO drives
+ * The QSPI block drives the SP4T (Mod_Sel0 on IO3, Mod_Sel1 on IO2) and a GPIO drives
  * the SPDT that chooses between the rectifier and the SP4T. The pins come
  * from the zephyr,user node in the board overlay
  * (boards/nrf52840dk_nrf52840.overlay); see the pin table there.

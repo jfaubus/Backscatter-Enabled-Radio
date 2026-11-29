@@ -14,9 +14,13 @@ LOG_MODULE_REGISTER(pwm_pattern, LOG_LEVEL_INF);
 
 #define PWM_REG NRF_PWM1
 
-// Mod_Sel0/1 are the pins QSPI used as IO2/IO3
-#define PWM_PIN_SEL0 PIN_QSPI_IO2
-#define PWM_PIN_SEL1 PIN_QSPI_IO3
+/*
+ * Mod_Sel0 (code bit 0) is wired to P0.23 (QSPI IO3) and Mod_Sel1 (bit 1) to
+ * P0.22 (IO2). Swapping them reverses the Gray rotation and puts the packet
+ * on the wrong sideband (carrier - 2.4 MHz).
+ */
+#define PWM_PIN_SEL0 PIN_QSPI_IO3
+#define PWM_PIN_SEL1 PIN_QSPI_IO2
 
 // SEQ[0].CNT is 15 bits of half-words, four per period
 #define PWM_MAX_PERIODS (0x7FFFU / 4U)
