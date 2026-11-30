@@ -398,11 +398,27 @@ struct dsb_gen {
 	uint32_t phase;
 };
 
+static uint32_t dsb_lead_in = PWM_MOD_LEAD_IN_TICKS;
+
+int pwm_modulator_set_dsb_lead_in(uint32_t ticks)
+{
+	if (ticks == 0U || ticks > PWM_MOD_LEAD_IN_MAX_TICKS) {
+		return -EINVAL;
+	}
+	dsb_lead_in = ticks;
+	return 0;
+}
+
+uint32_t pwm_modulator_dsb_lead_in(void)
+{
+	return dsb_lead_in;
+}
+
 static bool dsb_next(void *ctx, uint8_t *code)
 {
 	struct dsb_gen *g = ctx;
 
-	if (g->lead_in < PWM_MOD_LEAD_IN_TICKS) {
+	if (g->lead_in < dsb_lead_in) {
 		g->lead_in++;
 		*code = g->base;
 		return true;

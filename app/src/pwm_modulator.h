@@ -47,6 +47,9 @@
 #define PWM_MOD_LEAD_IN_TICKS 16U
 #define PWM_MOD_LEAD_OUT_TICKS 16U
 
+/** Longest DSB-pair lead-in "sw leadin" allows (400 us); sizes the Grouped buffer. */
+#define PWM_MOD_LEAD_IN_MAX_TICKS (400U * PWM_MOD_TICKS_PER_BIT)
+
 /*
  * Bit 15 of each channel value: set means the channel is high from the start
  * of the period until the counter reaches the compare value, then low.
@@ -109,7 +112,7 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
  * the final idle period. Each period is two half-words.
  */
 #define PWM_MOD_GROUPED_MAX_PERIODS(nbits) \
-	(((nbits) * PWM_MOD_TICKS_PER_BIT + PWM_MOD_LEAD_IN_TICKS + 8U + \
+	(((nbits) * PWM_MOD_TICKS_PER_BIT + PWM_MOD_LEAD_IN_MAX_TICKS + 8U + \
 	  PWM_MOD_LEAD_OUT_TICKS) / PWM_MOD_GROUPED_TOP + 2U)
 
 /** Function form of PWM_MOD_GROUPED_MAX_PERIODS(). */
@@ -169,5 +172,12 @@ uint8_t pwm_modulator_idle(void);
 
 /** First (base) code of a DSB pair / pair tone, same @p line / @p other as the builders. */
 uint8_t pwm_modulator_pair_base(unsigned int line, unsigned int other);
+
+/**
+ * Lead-in of the DSB pair builder in ticks (16 per us): how long the pair's
+ * first code is held before the first bit. 1..PWM_MOD_LEAD_IN_MAX_TICKS.
+ */
+int pwm_modulator_set_dsb_lead_in(uint32_t ticks);
+uint32_t pwm_modulator_dsb_lead_in(void);
 
 #endif /* PWM_MODULATOR_H_ */

@@ -69,7 +69,7 @@ static bool burst_dsb;
 static unsigned int dsb_line;
 static unsigned int dsb_other;
 // "sw idle base": hold each pattern's first code between bursts
-static bool idle_base;
+static bool idle_base = true;
 
 // Pick the idle code for the next build (call with sw_lock held)
 static uint8_t idle_for_build(bool pair)
@@ -805,6 +805,25 @@ static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_leadin(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 2) {
+		char *end;
+		unsigned long us = strtoul(argv[1], &end, 0);
+
+		if (*end != '\0' || us == 0U ||
+		    pwm_modulator_set_dsb_lead_in((uint32_t)us * PWM_MOD_TICKS_PER_BIT) != 0) {
+			shell_error(sh, "usage: leadin [1..%u]  (us)",
+				    PWM_MOD_LEAD_IN_MAX_TICKS / PWM_MOD_TICKS_PER_BIT);
+			return -EINVAL;
+		}
+	}
+	shell_print(sh, "DSB pair lead-in %u us%s",
+		    pwm_modulator_dsb_lead_in() / PWM_MOD_TICKS_PER_BIT,
+		    argc > 1 ? "; rebuild the pattern (sw adv) to use it" : "");
+	return 0;
+}
+
 static int cmd_idle(const struct shell *sh, size_t argc, char **argv)
 {
 	static const char usage[] =
@@ -941,6 +960,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(leadin, NULL, "DSB pair lead-in before the first bit: leadin [us]",
+		      cmd_leadin, 1, 1),
 	SHELL_CMD_ARG(idle, NULL, "Idle code between Grouped bursts: idle [0..3 | base]",
 		      cmd_idle, 1, 1),
 	SHELL_CMD_ARG(drive, NULL, "Select-line drive strength: drive [std|high]",
