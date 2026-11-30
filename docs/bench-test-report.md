@@ -1,0 +1,427 @@
+# Backscatter BLE Tag — Bench Test Report
+
+2026-11-29 · Julia Faubus
+
+## Summary
+
+The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the SP4T only switches cleanly when one select line stays low.
+
+Findings so far:
+
+- **QSPI cannot send a whole packet.** It splits writes into 256-byte page programs with ~25 µs gaps, so receivers never synced.
+- **The tag PCB's switch path fails at 32 MHz QSPI clock;** 16 MHz and below are clean. Cause still unknown.
+- **The PWM WaveForm decoder plays any value shorter than 6 ticks twice,** capping rotation at 1.33 MHz. The Grouped decoder runs cleanly at fixed 4-tick periods.
+- **The PWM peripheral matches SPIM3** with the same double-sideband waveform.
+- **Only patterns that keep one select line low decode well:** 0°↔90° and 0°↔270° give 1,000–1,400 packets, while every pair with a line held high, both diagonal pairs and four-load SSB lose 8–150×. The select lines are clean on a scope, so the fault is in the switch or its supply, not the 180° load.
+- **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
+
+Next step: measure each held code's reflection through the switch tree with a VNA, check the HMC190B's behaviour with equal control inputs, and look at the switching on a sub-microsecond time scale; drive strength, spectrum, burst envelope and slow phase show no fault.
+
+## Test setup
+
+The firmware runs on the tag PCB's nRF52840; the nRF52840 DK only acts as the J-Link debugger through its Debug out header.
+
+| Item | Role | Notes |
+| --- | --- | --- |
+| Tag PCB (nRF52840) | Runs the firmware, drives the RF switches | Mod_Sel1 on P0.22, Mod_Sel0 on P0.23, CTRL_SPDT on P0.24; P0.20 unconnected |
+| SP4T + four loads | 0/90/180/270° reflection states | Gray order 00 → 01 → 11 → 10 (Mod_Sel1:Mod_Sel0) |
+| SPDT | Antenna to rectifier (harvest) or SP4T | On SP4T only during bursts |
+| nRF52840 DK (PCA10056) | J-Link debugger, RTT shell | Firmware is still built for the DK board definition |
+| Signal generator | CW carrier | 2423.6 MHz, so the +2.4 MHz shift lands on BLE channel 38 (2426 MHz) |
+| Circulator | Carrier in, reflection out | Conducted tests: port 3 to the analyzer; OTA tests: port 3 to an antenna |
+| Signal Hound SA44B + Spike 4.0.18 | Spectrum analyzer | Driven over Spike's SCPI port 5025 from WSL |
+| nRF52840 Dongle (PCA10059) | BLE sniffer | nRF Sniffer 5.0.0 firmware, Wireshark 4.6 on Windows (COM7) |
+
+Firmware: Zephyr app in `Backscatter-Enabled-Radio/app`, branches `load_cycle_rotation` and `spim_dsb_test`. Shell and logs go over SEGGER RTT. Most measurements were scripted: RTT commands to the tag, SCPI sweeps on Spike, and tshark captures on the sniffer.
+
+## Firmware bring-up and switch control
+
+The switch-control basics work: loads cycle on schedule, and the select-line bit order was wrong and is fixed.
+
+| Test | Result |
+| --- | --- |
+| Hold each SP4T load 60 s, then 30 s (`BOOT_CYCLE_S`), boot without a terminal | Advanced 0° → 90° exactly on schedule (log at 00:01:00, then at 00:00:30) |
+| Select-line bit order | Mod_Sel0 (LSB) and Mod_Sel1 (MSB) were swapped in both the GPIO and QSPI nibble paths; fixed so Mod_Sel0 = IO3/P0.23, Mod_Sel1 = IO2/P0.22 |
+| Host test of nibble packing after the fix | Nibbles 0 → 8 → C → 4 = codes 00 → 01 → 11 → 10 |
+| Pin readback on the chip (GPIO OUT register) | 0°: both low; 90°: only P0.23 high |
+| LED1 run indicator | Added, then reverted at request (P0.13 was driven low for a few minutes on the tag PCB) |
+| UART0 | Disabled in the overlay; the DK definition was driving P0.05/P0.06 on tag-PCB nets |
+
+The debugger link dropped six times during the session, each after the bench was handled (switches, antenna, cabling); reseating the debug cable or power-cycling fixed it. The reset reason was read only a few times: reset-pin after power-cycles, and no reset at all across the later 60 s test runs.
+
+## Host-side verification
+
+The packet bytes and the modulation tables are correct; what these checks could not see was how the burst actually leaves the chip.
+
+| Check | Method | Result |
+| --- | --- | --- |
+| Packet against the BLE spec | Firmware's `ble_adv.c` compiled on the host; independent decoder (whitening, CRC-24) written from the spec | Preamble 0xAA, access address 0x8E89BED6, ADV_NONCONN_IND, random TxAdd, CRC OK |
+| Packet contents | Same decoder | 33 bytes: AdvA C0:BE:AC:00:00:01, Flags, name CAPSTO, Heart Rate service data 00 48 |
+| Burst demodulation (32 MHz tables) | Burst nibbles decoded back to load states and rotation rate | 264/264 bits; mean 2.665 / 2.132 MHz for 1 / 0 (target 2.650 / 2.150); loads held 3–4 ticks; 4232-byte burst |
+| Board vs host packet | `sw adv 72` hex dump over RTT compared with the host build | All 33 bytes identical |
+
+The `ble_adv.h` comment still says the name is BEACON; the code sends CAPSTO.
+
+## First over-the-air attempts (QSPI path)
+
+No over-the-air run on the QSPI path decoded a single packet, good CRC or bad. Several runs were also invalidated by bench problems.
+
+| Run | What happened | Outcome |
+| --- | --- | --- |
+| Sideband check, `sw tone 2400000 up` | Read by eye on a separate analyzer | Upper sideband stronger |
+| Sniffer, 30 s, `sw adv 72` | 15,163 packets, 4,941 on ch 38, none from the tag; 3 length-23 bad-CRC packets were Apple devices | No decode |
+| Spike check | No carrier at 2423.6 MHz (−86.7 dBm, noise floor) | Carrier was off |
+| Carrier back on | Carrier −43.5 dBm; tone at +2.4 MHz invisible, 45+ dB below carrier | Tag reflection too weak over the air |
+| Sniffer after antenna rework | Debugger had lost the board, so it was likely back in the load cycle | Invalid run |
+| Radiated check | Carrier −101.6 dBm at Spike's antenna | Open RF path, then fixed (−39.7 dBm) |
+| Sniffer, boot-into-adv firmware, 60 s | Channel 38 band 17–26 dB over harvest at Spike; sniffer saw nothing from the tag | Signal present but never synced (see Root cause) |
+
+## Conducted circulator tests
+
+Cabling the tag through a circulator to the analyzer showed the switches work, but at 32 MHz QSPI clock the sideband was weak, erratic and barely single-sided.
+
+**Analyzer overload.** The circulator leaks the carrier to the analyzer at about −5 dBm. At Spike's default −20 dBm reference level the SA44B compressed (carrier read −11.8 dBm, not −5.3) and could generate a false product at the image frequency. All later conducted runs use +10 dBm.
+
+| Measurement (32 MHz SCK, RLEVEL 0 dBm) | Result |
+| --- | --- |
+| Held loads 0 / 90 / 180 / 270° | Carrier −3.4 / −7.0 / −6.3 / −3.4 dBm: each load changes the reflection |
+| Tone up, +2.4 / −2.4 MHz | −38.7 / −44.2 dBm, 5.5 dB suppression |
+| Tone down, −2.4 / +2.4 MHz | −38.7 / −43.4 dBm, 4.7 dB suppression |
+| Conversion, tone up | −33.4 dBc |
+| −7.2 MHz spur, tone up | −53 dBm |
+
+**Order sweep and repeatability.** The three distinct SP4T code orders (0 1 3 2, 0 1 2 3, 0 2 1 3) were each measured twice in each direction. The same setting swung by up to 18 dB between runs, so the orders could not be ranked. Four repeats of one state gave +2.4 MHz readings from −53 to −38 dBm, with peaks 34–60 kHz off-frequency. Ruled out as causes: missed pulses (the SA44B makes ~9 sweeps per hold; back-to-back bursts did not help) and clock drift (HFCLK stayed on the crystal in 1,879 of 1,879 samples).
+
+## QSPI clock investigation
+
+With the output frequency held fixed, only the 32 MHz QSPI clock broke the modulation; every clock from 16 MHz down worked.
+
+![The sideband collapses only at 32 MHz QSPI clock](img/qspi-sck-sweep.png)
+
+*Spike SCPI sweeps, 10 kHz RBW, RLEVEL +10 dBm · tone requested at 0.3 MHz × divider · 2026-11-28*
+
+At 16 MHz and below the sideband sits 2–4 dB under the carrier leak with 20–34 dB image suppression, close to an ideal switched-load modulator.
+
+| Test | Result |
+| --- | --- |
+| Tone frequency sweep at 32 MHz (0.3–2.4 MHz, 104–833 ns per load) | All −52 to −62 dBm: hold time is not the limit |
+| SCK moved to unconnected P0.20 (IO0 to P0.19) | 32 MHz still −55 to −63 dBm; 16 MHz unchanged at −9.2 dBm: SCK-trace coupling ruled out |
+| Chip errata | nrfx has a 32 MHz QSPI workaround only for nRF5340 (anomaly 121), none for nRF52840 |
+| DK onboard-flash hypothesis | Withdrawn: the firmware runs on the tag PCB, where no flash shares the QSPI pins |
+| First divider sweep (tone scaled with the clock) | 16 MHz read −57 to −60 dBm there, contradicted by every later 16 MHz test; treated as an unreliable run |
+
+The 32 MHz failure on the tag PCB is still unexplained. Page splitting (next sections) adds gaps but cannot account for a ~50 dB drop.
+
+## 16 MHz modulator tables
+
+Rebuilding the QSPI tables for 16 MHz recovered the full 2.4 MHz shift: about −9 dBm sideband and 26–30 dB image suppression, repeatable within 0.8 dB.
+
+**Simulation first.** The real `modulator.c` was compiled for 32 MHz and for 16 MHz (16 ticks per bit). Its switch states were turned into an ideal reflection and passed through a 1 MHz receiver filter and FM demodulator.
+
+| Simulated (ideal switch) | 32 MHz | 16 MHz |
+| --- | --- | --- |
+| Bit errors | 0 / 264 | 0 / 264 |
+| Δf1 avg (spec 225–275 kHz) | 252 kHz | 249 kHz |
+| Δf2/Δf1 (spec ≥ 0.8) | 0.81 | 0.84 |
+| Worst-case eye | 132 kHz | 125 kHz |
+| Energy at image band | −31 dB | −16 dB |
+| Extra spurs (−0.8 / −4.0 / +8.8 MHz) | — | about −13 to −14 dBc each |
+
+**Measured on the board (conducted, 2.4 MHz tone).**
+
+| | 32 MHz build | 16 MHz build |
+| --- | --- | --- |
+| Wanted sideband | −59 to −63 dBm | −8.7 to −10.0 dBm |
+| Image suppression, up / down | 0–4 dB | 26.2, 26.9 / 29.7, 29.9 dB |
+| Spurs −0.8 / +8.8 / −7.2 MHz | — | −15 to −17 / −16 / −12 to −13 dBc |
+| BLE packet band | — | +37 dB over harvest (−12 dBm) |
+
+In simulation the minimum alternating-bit deviation was 125–132 kHz in both builds, below the 185 kHz spec, because the modulator uses plain FSK without Gaussian shaping.
+
+## Root cause: QSPI page splitting
+
+The QSPI peripheral splits every write into 256-byte page programs, so the 265 µs packet left the chip as nine 32 µs fragments with ~24 µs gaps. A BLE receiver needs 40 µs of unbroken preamble and access address to sync, which is why the sniffer never logged even a bad-CRC packet from the tag.
+
+The chip's QSPI IFCONFIG0 register read PPSIZE = 256 bytes. A new `sw burstus` command timed one burst with the 64 MHz DWT cycle counter:
+
+| Burst | Payload time | Measured | Pages | Gap per page |
+| --- | --- | --- | --- | --- |
+| BLE packet, 2,120 B at 16 MHz | 265 µs | 481 µs | 9 | 24 µs |
+| Tone, 8,192 B at 16 MHz | 1,024 µs | 1,817 µs | 32 | 24.8 µs |
+| Tone, 8,192 B at 32 MHz | 512 µs | 1,405 µs | 32 | 27.9 µs |
+
+The largest page is 512 bytes, at most 64 µs of unbroken output at 16 MHz, so no QSPI setting can carry a whole packet. Tones survive chopping mostly intact, which is why the conducted tests looked healthy; the chopping likely explains the peaks seen 20–50 kHz off-frequency.
+
+## SPIM3 double-sideband path
+
+Streaming the packet through SPIM3 on Mod_Sel0 alone produced the first decoded packets over the air, and moving the sniffer closer raised good CRC to 93.5%.
+
+SPIM3 sends a whole EasyDMA buffer as one unbroken bitstream, but only MOSI carries data. Mod_Sel0 toggles between the 0° and 90° loads with Mod_Sel1 held low. That makes copies at both carrier ±2.4 MHz; the +2.4 MHz copy is a valid channel 38 packet. In simulation it decoded 0/264 bit errors, with each sideband at −7.4 dB versus −1.9 dB for the four-load path.
+
+**Gap check.** The first timing showed 54 µs extra, traced to a byte-wise `memcpy` inside the timed window. After removing it, a 530-byte packet took 277 µs and a 4,096-byte tone 2,060 µs: bits plus a fixed 12 µs, so no gaps between bytes.
+
+| Over-the-air run (60 s, carrier 2423.6 MHz) | Tag packets | Good CRC | RSSI avg (range) |
+| --- | --- | --- | --- |
+| Carrier off (run invalid) | 0 | — | — |
+| Sniffer at original distance | 531 | 440 (83%) | −51.9 dBm (−59 to −48) |
+| Sniffer moved closer | 961 | 899 (93.5%) | −39.4 dBm (−43 to −33) |
+
+Every good packet decoded as ADV_NONCONN_IND from C0:BE:AC:00:00:01, name CAPSTO, Heart Rate service data 00 48. At Spike the channel 38 band read −49 to −62 dBm with the mirror at about −66 dBm. Bad-CRC packets arrived at the same RSSI as good ones (−39.5 vs −39.4 dBm), so the residual errors are not a signal-strength problem.
+
+## SPIM3 16 vs 32 MHz
+
+Running SPIM3 at 32 MHz did not reduce errors: 5.2% bad CRC versus 3.6% at 16 MHz, so 16 MHz stays the default.
+
+Simulation predicted 32 MHz would help: worst-case eye 164 vs 135 kHz, minimum alternating-bit deviation 200 vs 167 kHz. SPIM3 ran gaplessly at 32 MHz on P0.23 (1,058 B in 264 µs plus 12 µs). Runs alternated rates with 45 s captures so drift hit both equally; carrier −39.5 to −42.6 dBm, no resets.
+
+| Run | Rate | Tag packets | Bad CRC | RSSI good / bad |
+| --- | --- | --- | --- | --- |
+| 1 | 16 MHz | 1,336 | 46 (3.4%) | −39.6 / −39.4 dBm |
+| 2 | 32 MHz | 749 | 35 (4.7%) | −39.8 / −39.4 dBm |
+| 3 | 16 MHz | 860 | 32 (3.7%) | −39.7 / −39.4 dBm |
+| 4 | 32 MHz | 936 | 53 (5.7%) | −39.8 / −39.6 dBm |
+| Total | 16 MHz | 2,196 | 78 (3.6%) | |
+| Total | 32 MHz | 1,685 | 88 (5.2%) | |
+
+The 1.6-point gap is borderline (two-proportion test, p ≈ 0.01). Either way, timing resolution is not what limits the error rate.
+
+## PWM path: WaveForm decoder
+
+Julia's `testing_pwm_arch` design drives both select lines from PWM1 by EasyDMA, which avoids QSPI's page gaps, but the WaveForm decoder cannot fetch a new value faster than every 6 ticks (375 ns).
+
+Her sequence builder is correct: the real packet is 1,262 periods, 20,000 packets build with no period under the 3-tick minimum, a tick-by-tick replay matches the intended switch states, and it simulates to 0/264 bit errors. The branch had two bugs, fixed on `pwm_ssb_test`: the Mod_Sel pins were swapped (it predates the bit-order fix; simulated 114/264 errors on channel 38), and the HFXO request failed at boot so `main()` returned before its burst loop.
+
+| Fixed-length test (`sw pwmtop`) | Periods per value | Burst time vs expected |
+| --- | --- | --- |
+| 3, 4, 5 ticks | 1.98–1.99 | about 2× |
+| 6 ticks and longer | 1.00 | exact |
+| BLE packet (mostly 3–4 ticks) | 2,520 periods for 1,262 values | 531 µs for 267 µs |
+
+Each value plays twice and the lines reset to its start level, so the rotation steps back and forth. Spike showed the energy at ±1.2 MHz, matching a simulation of the doubled waveform. WaveForm mode therefore tops out at a 1.33 MHz rotation. An earlier capture that appeared to decode this packet at 97.9% was stale buffered packets (see Back-to-back comparisons).
+
+## PWM Grouped single-sideband
+
+The PWM's Grouped decoder fetches only 4 bytes per period and plays cleanly at fixed 4-tick periods, which gives a gapless four-load single-sideband packet with no hardware change.
+
+| Grouped fixed-period test (`sw pwmgrp`) | Periods per value |
+| --- | --- |
+| 3 ticks | 1.99 (doubles) |
+| 4 ticks, 200 and 2,000 periods | 1.00, exact timing |
+| 5, 6, 8 ticks | 1.00 |
+
+Same-line changes are at least 3 ticks apart, so in each 4-tick period a line changes at most at the period start plus once at its compare; this held for the real packet and 20,000 others. The builder makes 1,066 periods (4,264 B) that are byte-identical on the board and play in 267.4 µs with no doubling. Host replay matches the intended switch states exactly and simulates to 0/264 bit errors with the mirror 15.6 dB down.
+
+Over the air at a 1 ms period (`sw period`, 99 bpm payload unique to this board):
+
+| Measurement | Result |
+| --- | --- |
+| Spike, 3 runs: channel 38 band / mirror | −35.8 to −36.4 / −50.4 to −50.9 dBm: 14.4–14.6 dB image suppression |
+| Sniffer, 2 × 45 s | 641 and 770 good CRC; 88–89% good counting every packet with the tag address; RSSI −42 dBm |
+
+At the original 10 ms period only 11 packets arrived in 60 s and one Spike run missed the bursts; the 1 ms period fixed both.
+
+## Back-to-back comparisons
+
+With the same double-sideband waveform, the PWM peripheral matches SPIM3; adding the four-load rotation is what costs packets.
+
+**Stale packets.** The sniffer flushes packets it buffered from earlier firmware when a new capture starts: 72 bpm packets appeared only in the first 3–11 s of captures, at exactly this board's RSSI. An apparent second transmitter and the apparent 97.9% WaveForm decode were both this. Comparison runs therefore use a 99 bpm payload and count only from 10 s into each capture.
+
+| Session | SPIM3 double-sideband | PWM double-sideband | PWM single-sideband |
+| --- | --- | --- | --- |
+| A/B, first setup | 7.1% and 6.9% bad (1,862 and 1,662 pkts) | — | 15.8% bad (557 pkts) |
+| Five-run, before realignment | 7.4% (1,830) | 2.5% (2,558) | 8.8% (972) |
+| Five-run, antennas 5 in apart | 8.1% (1,362) | 7.3% (1,358) | 12.2% (49) and 26.7% (30) |
+
+Packet counts are per 40 s. Single-sideband consistently had the strongest channel 38 band on Spike and the highest RSSI at the sniffer, yet the sniffer synced to 3–30× fewer of its packets. Identical runs vary about 2× in packet count, so only differences of 10× or more are meaningful.
+
+## The 180° state
+
+Every switching pattern that uses the 180° state (code 3, `11`: Mod_Sel1 on P0.22 and Mod_Sel0 on P0.23 both high) loses 5–150× of its packets, and a resolder of the 180° load did not fix it. The diagonal pairs later showed the fault is wider than this one state (see [Diagonal pairs and the switch tree](#diagonal-pairs-and-the-switch-tree)).
+
+The pair test sends the double-sideband waveform on one select line while the other is held (`sw dsbpair`), covering each pair of adjacent loads. Packets per 40 s, bad CRC in brackets:
+
+| Load pair | Uses 180° | Before resolder | After resolder (bench supply) |
+| --- | --- | --- | --- |
+| 0° ↔ 90° | no | 895 (8.6%), repeat 1,858 (7.8%) | 438 (5.3%), repeat 763 (4.8%) |
+| 0° ↔ 270° | no | 1,986 (8.2%) | 917 (2.9%) |
+| 90° ↔ 180° | yes | 120 (5.8%) | 90 (0%) |
+| 270° ↔ 180° | yes | 14 (14.3%) | 6 (0%) |
+| Four-load single-sideband | yes | 25 (28%) | 26 (11.5%), mirror 17.4 dB down |
+
+It is not one select line: both lines work in the pairs without 180°. The 180° pairs put as much or more energy into the channel 38 band as the good pairs, so the state switches strongly but does not produce clean FSK.
+
+**Held still, 180° is clean.** With each load held (`sw phase`), the noise skirt 5–200 kHz from the carrier was −72 to −74 dBm in every state including harvest, and the only close-in spurs (±30 kHz, about −87 dBm) appeared in all states, so they come from the sig gen or analyzer.
+
+**Switching speed: inconclusive.** Square-wave tones per pair at 0.3–2.4 MHz (`sw pairtone`, back-to-back bursts at 97% duty, fixed sweeps) scattered 13–31 dB between single sweeps and up to 15 dB between repeats. No pair, including the 180° pairs, rolled off by more than about 10 dB, so a grossly slow 180° switch is unlikely. The fault is more likely in the shape of the transitions into or out of 180°, not in the control lines, whose edges a scope showed to be clean (see [Scope check of the select lines](#scope-check-of-the-select-lines)).
+
+## Scope check of the select lines
+
+The PWM drives all four select-line states correctly, including 180° (both lines high), with clean ~20 ns edges. The 180° packet loss is therefore on the RF side of the SP4T, not in the firmware or the control lines.
+
+Setup: Hantek DSO2D15 over USB (USBTMC from WSL via pyvisa-py), two new ×10 probes compensated on the scope's 1 kHz 5 V reference (overshoot 16–18% before, 1.6% after; both channels 5.12 V). CH1 = Mod_Sel0 (P0.23), CH2 = Mod_Sel1 (P0.22), tag on the bench supply, debugger attached.
+
+**Edges while switching.** The toggling line in each pair, and both lines in four-load single-sideband:
+
+| Pattern | Toggling line | Rise (ns) | Fall (ns) | Overshoot |
+| --- | --- | --- | --- | --- |
+| 90° ↔ 180° | Mod_Sel1 | 21.6 | 20.4 | ~1% |
+| 270° ↔ 180° | Mod_Sel0 | 19.2 | 18.4 | ~1% |
+| Four-load SSB | both, 2.0 MHz, 50% duty, 3.40 V tops | — | — | — |
+
+**Held levels.** Each pair played as a 1 Hz tone (`sw dsbpair`, `sw pairtone 1`, `sw period 0`), so both lines sit still during each 379 µs burst and drop to idle between bursts. A correctly held-high line therefore averages about 2.35–2.40 V, not 3.3 V. GPIO holds (`sw phase`) are the controls.
+
+| Case | Mod_Sel0 avg (V) | Mod_Sel1 avg (V) | Result |
+| --- | --- | --- | --- |
+| GPIO hold 180° (control) | 3.28 | 3.25 | OK |
+| GPIO hold 0° (control) | −0.01 | −0.06 | OK |
+| PWM, Mod_Sel0 held high (90° ↔ 180° pair) | 2.40 | −0.06 | OK |
+| PWM, Mod_Sel1 held high (270° ↔ 180° pair) | −0.01 | 2.35 | OK in 2 of 3 runs |
+| PWM, Mod_Sel1 held high while Mod_Sel0 toggles at 1 MHz | 1.10 (50% of 2.36) | 2.36 | OK: the held line stays high while the other switches |
+| PWM, held-low pairs | −0.01 | −0.05 | OK |
+
+The first run of the Mod_Sel1 held-high case read 0 V; two reruns, one with that case first, read 2.35 V, so it is taken as a stale scope readout.
+
+**Scope pitfalls.** An earlier edge-triggered pair capture showed each held-high line at 0.12–0.16 V at the toggling edges (about 0.46–0.49 V average). The static check above disproves this, so it was a measurement artifact. Other quirks found on this scope:
+
+- `:WAVeform:DATA:ALL?` returns the same channel twice, so it cannot compare channels.
+- Requesting waveform data with no trigger, or killing a script mid-transfer, hangs the scope until a power cycle.
+- `:MEASure:CHANnel<n>:ITEM? <item>` works, but readouts can be stale; take several reads. RDELay and FDELay always return 0.
+
+## Diagonal pairs and the switch tree
+
+Only the two pairs that switch between 0° and an adjacent load decode well. Every pattern with a select line held high, or with both lines switching, loses 8–40× of its packets, including both diagonal pairs. So the fault is not the 180° load itself.
+
+**Switch topology.** The SP4T is built from three Analog Devices HMC190BMS8E SPDTs in a tree. Each is driven by a select line and its inverse from a Nexperia 74AUP2G04-Q100 dual inverter powered at 3.3 V. An earlier version of this section used the pSemi PE42440 truth table, taken from a provisional firmware comment; that part is not on the board, so its truth table, 2 µs switching time and control-voltage limit do not apply. Which select line drives the first-stage SPDT is not yet confirmed.
+
+**Diagonal pairs.** `sw dsbpair 2 0` (0° ↔ 180°) and `sw dsbpair 2 1` (90° ↔ 270°) toggle both lines together (commit `bae2b39` on `pwm_ssb_test`). They separate the two explanations the adjacent pairs left open: a bad 180° load, or bad switching between two loads that are not 0°. Over the air, PWM Grouped DSB, 1 ms period, 99 bpm payload, sniffer counts from t = 10–50 s:
+
+| Pair | Codes (Sel1:Sel0) | Packets (run 1 / run 2) | Bad CRC | ±2.4 MHz power (dBm) |
+| --- | --- | --- | --- | --- |
+| 0° ↔ 270° | 00 ↔ 10 | 1436 | 7.2% | −51.8 / −51.6 |
+| 0° ↔ 90° | 00 ↔ 01 | 1205 / 1052 | 5.6–5.9% | −56.5 to −51.9 |
+| Diagonal 90° ↔ 270° | 01 ↔ 10 | 116 / 123 | 0–1.7% | −51.7 to −49.5 |
+| 90° ↔ 180° | 01 ↔ 11 | 101 | 2% | −50.6 / −49.6 |
+| Diagonal 0° ↔ 180° | 00 ↔ 11 | 38 / 39 | 8–13% | −49.5 to −47.4 |
+
+Neither explanation holds: 90° ↔ 270° never uses 180° and is still 10× down, and 0° ↔ 180° includes RF1 and is the worst. In the two good pairs one select line stays low the whole time; every bad pattern, including four-load SSB, has a line held high or both lines switching. The bad pairs put 2–6 dB more energy into the sidebands yet decode worse, so the switch changes state strongly but the sideband is not clean FSK.
+
+Still to check: the HMC190B's behaviour when its two control inputs are briefly equal, and the 74AUP2G04's delay at 3.3 V, which sets how long that overlap lasts on each switch. Neither datasheet could be retrieved yet.
+
+## Drive strength, spectrum, envelope and phase
+
+None of four follow-up tests finds a fault in the bad pairs' signal on time scales slower than about 4 µs. The only difference is a slow phase drift within each burst, twice as large in the bad pairs but far too small to stop a BLE receiver.
+
+**Drive strength.** `sw drive std|high` switches the select lines between the nRF52840's standard (S0S1) and high (H0H1) drive (commit `9277940` on `pwm_ssb_test`). Standard is the lowest setting available. Over the air, same setup as the diagonal pairs:
+
+| Pair | Standard drive (run 1 / repeat) | High drive | Bad CRC |
+| --- | --- | --- | --- |
+| 0° ↔ 90° (good) | 555 / 665 | 547 | 8–10% |
+| 90° ↔ 180° (bad) | 77 | 58 | 2–5% |
+| Diagonal 0° ↔ 180° (worst) | 18 / 22 | 20 | 5–15% |
+
+Drive strength changes nothing, so edge currents coupling through the weak grounding near the switch are an unlikely cause. All counts were about half those of earlier sessions, for every pair alike.
+
+**Spectrum of a 2 MHz square wave.** Each pair played `sw pairtone 2000000` (`sw period 0`), 10 kHz RBW, 8 s max hold. Harmonics are relative to the 2 MHz tone:
+
+| Pair | Tone at +2 MHz (dBm) | 2nd harmonic (dBc) | 3rd harmonic (dBc) | Floor (dBm) |
+| --- | --- | --- | --- | --- |
+| 0° ↔ 90° good (run 1 / repeat) | −55.9 / −55.2 | −28.6 / −29.2 | −11.1 / −11.8 | −68.4 / −68.2 |
+| 0° ↔ 270° good | −57.0 | −33.1 | −10.9 | −68.4 |
+| 270° ↔ 180° bad | −53.7 | −28.1 | −10.4 | −67.3 |
+| 90° ↔ 180° bad | −54.0 | −28.5 | −11.1 | −67.7 |
+| Diagonal 90° ↔ 270° bad | −54.3 | −26.7 | −10.1 | −67.5 |
+| Diagonal 0° ↔ 180° worst | −51.8 | −26.3 | −11.0 | −67.7 |
+
+Every pair switches as a clean square wave (an ideal one gives −9.5 dBc at the 3rd harmonic). The 2nd harmonic, which a glitch would raise, differs by only 2–3 dB. A matching spectrum of the real BLE packets was not usable, because GFSK spreads into one ~1 MHz hump rather than two tones.
+
+**Burst envelope.** Spike's zero-span mode (`:FETCH:ZS? 1`, IQ at the carrier + 2 MHz, 250 kHz IF bandwidth, 486 kS/s) recorded 30–40 bursts per pair. Every pair rises in 30–50 µs, holds a flat level for about 390 µs with no droop, and ends cleanly; the bad 180° pairs are as clean as the best good pair. A ±5 dB beating appeared on one good and one bad pair, so it comes from the analyzer. Between bursts the analyzer still reads about −52 dBm in this channel, which limits on/off contrast to 5–10 dB.
+
+**Phase.** From the same IQ, each burst's phase was fitted to a straight line over its flat part. Signal-to-noise was 35–39 dB for every pair:
+
+| Pair | Phase wander, rms (run 1 / run 2) | Largest phase step | Frequency drift across the burst |
+| --- | --- | --- | --- |
+| 0° ↔ 90° good (repeat 15.9°) | 15.1 / 15.7° | 35–36° | 163–192 Hz |
+| 0° ↔ 270° good | 13.4 / 12.5° | 28–33° | 181–190 Hz |
+| 270° ↔ 180° bad | 28.0 / 27.1° | 51–52° | 366–394 Hz |
+| 90° ↔ 180° bad | 28.9 / 29.1° | 49–50° | 539–544 Hz |
+| Diagonal 90° ↔ 270° bad | 29.3° | 50.7° | 393 Hz |
+| Diagonal 0° ↔ 180° worst | 25.0° | 57.8° | 258 Hz |
+
+This is the first measure that splits all six pairs correctly: bad pairs wander about twice as much. The spectrum of the phase residual has the same shape for good and bad pairs, with no line at the burst rate or any other frequency, so the difference is slow drift within the burst. Run 1's 0° ↔ 90° phase spectrum sat about 25 dB below every other trace, including its own repeat, and was left out; run 1's diagonals were lost when the carrier dropped mid-run.
+
+A BLE receiver tolerates drift a hundred times larger, so this drift does not explain the packet loss on its own. The bad pairs fail mostly by not being detected (their CRC error rate is lower, 0–5% against 6–10%), which points at preamble and access-address sync, a time scale of 1 µs that the analyzer cannot resolve.
+
+Next: measure each held code's reflection at 2.4236 GHz through the switch tree with a VNA, and look at the switching on a sub-microsecond time scale.
+
+## Power measurements (PPK2)
+
+Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
+
+The Nordic PPK2 powered the tag in source-meter mode at 3.3 V, scripted with `ppk2-api` (10 s at 100 kS/s per measurement).
+
+| Measurement | First | After resolder |
+| --- | --- | --- |
+| Average current | 1.423 mA | 1.440 mA |
+| Average power | 4.70 mW | 4.75 mW |
+| Packet cycle | 1.374 ms | 1.374 ms |
+| During each burst | ~330 µs at ~3.0 mA | spread wider, ~2.4 mA |
+| Lowest point between bursts | 0.52 mA | 0.23 mA |
+| Peak | 13.8 mA | 16.8 mA |
+
+The burst current fits the CPU busy-waiting at 64 MHz in `pwm_pattern_send()`, and the floor fits the HFXO being held on permanently; sleeping during the burst, releasing the HFXO and a real advertising interval (20–100 ms) should cut the average substantially. Those are inferences, not yet measured.
+
+**Caveats.** On PPK2 power the debugger never connected: the chip answered only at 4 kHz SWD ("Failed to power up DAP"), unchanged by an added ground wire or a power cycle. With the PPK2 output switched off the J-Link still read 3.3 V, so something else was also powering the tag rail or debug connector. Back on the bench supply the debugger connected normally. The PPK2 figures should be repeated with the PPK2 as the only supply, ideally with the debugger disconnected.
+
+## Open issues and next steps
+
+Double-sideband works for demos and data collection; single-sideband is blocked until the switch handles a select line held high.
+
+| Issue | Status | Suggested next step |
+| --- | --- | --- |
+| Switching with a select line held high corrupts packets | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift | Measure each held code's reflection with a VNA; check the HMC190B with equal control inputs; then scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
+| Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
+| Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
+| 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
+| PPK2 power figures | 1.43 mA average, but a second supply was probably present and the debugger could not connect | Repeat with the PPK2 as the only supply and the debugger disconnected |
+| Power optimisation | CPU busy-waits during bursts; HFXO always on; 1 ms packet period | Sleep during bursts, release the HFXO, use a 20–100 ms advertising interval |
+| Carrier dropouts | The sig gen output was lost several times during testing | Check for an RF-output timeout or loose connector |
+| Debugger dropouts | Recur after the bench is handled | Secure the debug cable and grounds |
+| Board definition | Firmware is still built for the DK board definition | Give the tag PCB its own board definition |
+
+## Appendix: commands, branches and commits
+
+The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the local branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM single-sideband at 72 bpm with a 1 ms period.
+
+| Shell command | Branch | Purpose |
+| --- | --- | --- |
+| `sw cycle [s]` | both | Hold each SP4T load in turn |
+| `sw tone [hz] [up\|down]` | `spim_dsb_test` | Unmodulated four-load SSB tone (QSPI) |
+| `sw adv [bpm]` | both | Four-load packet (QSPI on `spim_dsb_test`, PWM on `pwm_ssb_test`) |
+| `sw period [ms]` | both | Gap between bursts; 0 = back-to-back |
+| `sw order c0 c90 c180 c270` | `spim_dsb_test` | SP4T code order of the rotation |
+| `sw sck [1-16]` | `spim_dsb_test` | QSPI clock divider |
+| `sw burstus` | both | Time one burst with the DWT cycle counter |
+| `sw dsbadv [bpm]`, `sw dsbtone [hz]`, `sw dsbrate [16\|32]` | `spim_dsb_test` | SPIM3 double-sideband packet, tone and bit rate |
+| `sw pwmmode [grp\|dsb\|wave]` | `pwm_ssb_test` | PWM build: Grouped SSB, Grouped DSB or WaveForm |
+| `sw dsbpair <line> <other>` | `pwm_ssb_test` | Which adjacent load pair the PWM DSB uses |
+| `sw pairtone <hz>` | `pwm_ssb_test` | Square wave on the selected pair |
+| `sw pwmdiag`, `sw pwmtop`, `sw pwmgrp` | `pwm_ssb_test` | PWM event timing and period-count diagnostics |
+| `sw phase <deg>`, `sw code <0-3>` | both | Hold one load |
+
+| Commit | Branch | Change |
+| --- | --- | --- |
+| `944c1bb` | `pwm_ssb_test` | `sw pairtone`, back-to-back bursts |
+| `b18cb82` | `pwm_ssb_test` | DSB load-pair selection, pair test results |
+| `3ad02b0` | `pwm_ssb_test` | PWM Grouped double-sideband mode |
+| `5c44ccd` | `pwm_ssb_test` | `sw period`, 1 ms boot period |
+| `bf08d7d` | `pwm_ssb_test` | Grouped-decoder single-sideband builder |
+| `1b6706e`, `2817aff` | `pwm_ssb_test` | Grouped and WaveForm period diagnostics |
+| `2112220` | `pwm_ssb_test` | HFXO boot fix |
+| `190a961` | `pwm_ssb_test` | Mod_Sel pin fix, burst timing, boot into adv, UART0 off |
+| `5409138` | `testing_pwm_arch` | Julia's PWM WaveForm architecture |
+| `e4860b7` | `spim_dsb_test` | Runtime SPIM3 rate, 16 vs 32 MHz results |
+| `a238bc1` | `spim_dsb_test` | SPIM3 double-sideband path |
+| `5456aea` | `spim_dsb_test` | 16 MHz QSPI tables, bench tools, UART0 off |
+| `d0435be` | both SPIM3 branches | Load cycling, SSB tone; select-line bit-order fix |
+
+The RTT input buffer holds 16 bytes, so long commands must be typed slowly or sent in pieces (`CONFIG_SEGGER_RTT_BUFFER_SIZE_DOWN`).
