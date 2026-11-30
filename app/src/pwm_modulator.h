@@ -142,7 +142,9 @@ int pwm_modulator_build_grouped_dsb(const uint8_t *bits, size_t nbits,
  * Double-sideband on any adjacent pair of loads: select line @p line
  * (0 = Mod_Sel0, 1 = Mod_Sel1) toggles at the rotation rate while the other
  * line is held at @p other (0 or 1). (0, 0) is 0 <-> 90 deg, (0, 1) is
- * 270 <-> 180, (1, 0) is 0 <-> 270, (1, 1) is 90 <-> 180. Lead-in and
+ * 270 <-> 180, (1, 0) is 0 <-> 270, (1, 1) is 90 <-> 180. @p line 2 is a
+ * diagonal pair, both lines toggling together: (2, 0) is 0 <-> 180,
+ * (2, 1) is 90 <-> 270. Lead-in and
  * lead-out hold the pair's base load; the final period is the idle code.
  */
 int pwm_modulator_build_grouped_dsb_pair(const uint8_t *bits, size_t nbits,

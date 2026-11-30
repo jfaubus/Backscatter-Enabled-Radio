@@ -340,6 +340,24 @@ int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
  * second half of every rotation cycle (0 <-> 90 deg loads), Mod_Sel1 stays
  * low. For comparing the PWM peripheral against SPIM3 with one waveform.
  */
+/*
+ * Base code and toggling mask for a load pair. line 0/1: that select line
+ * toggles, the other is held at @p other. line 2 (diagonal): both lines
+ * toggle together, other = 0 for 0 <-> 180 deg (00 <-> 11), other = 1 for
+ * 90 <-> 270 deg (01 <-> 10).
+ */
+static void pair_codes(unsigned int line, unsigned int other, uint8_t *base,
+		       uint8_t *mask)
+{
+	if (line == 2U) {
+		*base = (uint8_t)(other & 1U);
+		*mask = 0x3U;
+	} else {
+		*base = (uint8_t)((other & 1U) << (line ? 0U : 1U));
+		*mask = (uint8_t)(1U << (line & 1U));
+	}
+}
+
 struct dsb_gen {
 	uint8_t base;	// code with the toggling line low
 	uint8_t mask;	// the toggling line's bit
@@ -388,13 +406,12 @@ int pwm_modulator_build_grouped_dsb_pair(const uint8_t *bits, size_t nbits,
 					 uint16_t *out, size_t out_max_periods)
 {
 	struct dsb_gen g = {
-		.base = (uint8_t)((other & 1U) << (line ? 0U : 1U)),
-		.mask = (uint8_t)(1U << (line & 1U)),
 		.bits = bits,
 		.nbits = nbits,
 	};
 
-	if (line > 1U || other > 1U || nbits == 0U ||
+	pair_codes(line, other, &g.base, &g.mask);
+	if (line > 2U || other > 1U || nbits == 0U ||
 	    out_max_periods < pwm_modulator_grouped_max_periods(nbits)) {
 		return -EINVAL;
 	}
@@ -448,14 +465,12 @@ int pwm_modulator_build_grouped_pair_tone(uint32_t hz, unsigned int line,
 					  unsigned int other, uint16_t *out,
 					  size_t out_max_periods)
 {
-	struct tone_gen g = {
-		.base = (uint8_t)((other & 1U) << (line ? 0U : 1U)),
-		.mask = (uint8_t)(1U << (line & 1U)),
-	};
+	struct tone_gen g = { 0 };
 	size_t ticks;
 
+	pair_codes(line, other, &g.base, &g.mask);
 	// Same-line changes must stay >= 3 ticks apart: hz <= 16 MHz / 6
-	if (line > 1U || other > 1U || hz == 0U || hz > PWM_MOD_CLK_HZ / 6U ||
+	if (line > 2U || other > 1U || hz == 0U || hz > PWM_MOD_CLK_HZ / 6U ||
 	    out_max_periods < 3U) {
 		return -EINVAL;
 	}

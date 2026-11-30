@@ -746,29 +746,39 @@ static int cmd_period(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 {
-	static const char *const pair_name[2][2] = {
+	static const char *const pair_name[3][2] = {
 		{ "0 <-> 90 deg", "270 <-> 180 deg" },	// Mod_Sel0 toggles, Sel1 = 0 / 1
 		{ "0 <-> 270 deg", "90 <-> 180 deg" },	// Mod_Sel1 toggles, Sel0 = 0 / 1
+		{ "0 <-> 180 deg", "90 <-> 270 deg" },	// both toggle, from 00 / 01
 	};
+	static const char usage[] =
+		"usage: dsbpair <toggling line 0|1, or 2 for both> <other line 0|1>";
 
 	if (argc == 3) {
 		char *e1, *e2;
 		unsigned long l = strtoul(argv[1], &e1, 0), o = strtoul(argv[2], &e2, 0);
 
-		if (*e1 != '\0' || *e2 != '\0' || l > 1U || o > 1U) {
-			shell_error(sh, "usage: dsbpair <toggling line 0|1> <other line 0|1>");
+		if (*e1 != '\0' || *e2 != '\0' || l > 2U || o > 1U) {
+			shell_error(sh, "%s", usage);
 			return -EINVAL;
 		}
 		dsb_line = (unsigned int)l;
 		dsb_other = (unsigned int)o;
 	} else if (argc != 1) {
-		shell_error(sh, "usage: dsbpair <toggling line 0|1> <other line 0|1>");
+		shell_error(sh, "%s", usage);
 		return -EINVAL;
 	}
 
-	shell_print(sh, "DSB pair: Mod_Sel%u toggles, Mod_Sel%u = %u (%s)%s", dsb_line,
-		    1U - dsb_line, dsb_other, pair_name[dsb_line][dsb_other],
-		    argc > 1 ? "; sw pwmmode dsb then sw adv to use it" : "");
+	if (dsb_line == 2U) {
+		shell_print(sh, "DSB pair: both lines toggle (diagonal, %s)%s",
+			    pair_name[2][dsb_other],
+			    argc > 1 ? "; sw pwmmode dsb then sw adv to use it" : "");
+	} else {
+		shell_print(sh, "DSB pair: Mod_Sel%u toggles, Mod_Sel%u = %u (%s)%s",
+			    dsb_line, 1U - dsb_line, dsb_other,
+			    pair_name[dsb_line][dsb_other],
+			    argc > 1 ? "; sw pwmmode dsb then sw adv to use it" : "");
+	}
 
 	return 0;
 }
@@ -804,9 +814,15 @@ static int cmd_pairtone(const struct shell *sh, size_t argc, char **argv)
 		return len;
 	}
 
-	shell_print(sh, "pair tone %lu Hz on Mod_Sel%u (Mod_Sel%u = %u): %d periods (%u us) every %u ms",
-		    hz, dsb_line, 1U - dsb_line, dsb_other, len,
-		    (unsigned int)(len * PWM_MOD_GROUPED_TOP / 16U), switch_ctrl_period_ms());
+	if (dsb_line == 2U) {
+		shell_print(sh, "pair tone %lu Hz on both lines (diagonal from %u%u): %d periods (%u us) every %u ms",
+			    hz, 0U, dsb_other, len,
+			    (unsigned int)(len * PWM_MOD_GROUPED_TOP / 16U), switch_ctrl_period_ms());
+	} else {
+		shell_print(sh, "pair tone %lu Hz on Mod_Sel%u (Mod_Sel%u = %u): %d periods (%u us) every %u ms",
+			    hz, dsb_line, 1U - dsb_line, dsb_other, len,
+			    (unsigned int)(len * PWM_MOD_GROUPED_TOP / 16U), switch_ctrl_period_ms());
+	}
 
 	return 0;
 }
@@ -854,7 +870,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_period, 1, 1),
 	SHELL_CMD_ARG(pairtone, NULL, "Square wave on the sw dsbpair pair: pairtone <hz>",
 		      cmd_pairtone, 2, 0),
-	SHELL_CMD_ARG(dsbpair, NULL, "Pick the DSB load pair: dsbpair <toggling line 0|1> <other line 0|1>",
+	SHELL_CMD_ARG(dsbpair, NULL, "Pick the DSB load pair: dsbpair <toggling line 0|1, 2 = both> <other line 0|1>",
 		      cmd_dsbpair, 1, 2),
 	SHELL_CMD_ARG(pwmmode, NULL, "Show or set how new patterns are built: pwmmode [grp|dsb|wave]",
 		      cmd_pwmmode, 1, 1),
