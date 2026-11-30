@@ -38,4 +38,6 @@ print('  bit errors per packet:', {int(k): int(v) for k, v in zip(*np.unique(np.
 if (ne > 0).any():
     first = np.argmax(err[ne > 0], axis=1)
     print('  first wrong bit (packets with errors): median', int(np.median(first)), ' quartiles', np.percentile(first, [25, 75]).astype(int).tolist())
+prof = ' '.join(f'{ber[i:i+16].mean()*100:.2f}' for i in range(0, nb, 16))
+print('  BER % per 16-bit block (bit 0 = first PDU bit):', prof)
 np.save(cap + '.ber.npy', ber)
