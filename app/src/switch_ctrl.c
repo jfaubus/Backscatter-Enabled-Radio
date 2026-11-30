@@ -805,6 +805,24 @@ static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_postroll(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 2) {
+		char *end;
+		unsigned long n = strtoul(argv[1], &end, 0);
+
+		if (*end != '\0' || pwm_modulator_set_postroll((unsigned int)n) != 0) {
+			shell_error(sh, "usage: postroll [0..%u]  (bits, 1 us each)",
+				    PWM_MOD_POSTROLL_MAX_BITS);
+			return -EINVAL;
+		}
+	}
+	shell_print(sh, "post-roll %u bits (%u us) after the packet%s", pwm_modulator_postroll(),
+		    pwm_modulator_postroll(),
+		    argc > 1 ? "; rebuild the pattern (sw adv) to use it" : "");
+	return 0;
+}
+
 static int cmd_preroll(const struct shell *sh, size_t argc, char **argv)
 {
 	if (argc == 2) {
@@ -978,6 +996,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(postroll, NULL, "Alternating bits after the packet: postroll [0..16]",
+		      cmd_postroll, 1, 1),
 	SHELL_CMD_ARG(preroll, NULL, "Alternating bits before the packet: preroll [0..64]",
 		      cmd_preroll, 1, 1),
 	SHELL_CMD_ARG(leadin, NULL, "DSB pair lead-in before the first bit: leadin [us]",

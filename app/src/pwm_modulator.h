@@ -56,6 +56,9 @@
 /** Pre-roll at boot, in bits: 20 us lets the switch tree settle before the preamble. */
 #define PWM_MOD_PREROLL_DEFAULT_BITS 20U
 
+/** Longest post-roll "sw postroll" allows, in bits (1 us each). */
+#define PWM_MOD_POSTROLL_MAX_BITS 16U
+
 /*
  * Bit 15 of each channel value: set means the channel is high from the start
  * of the period until the counter reaches the compare value, then low.
@@ -118,7 +121,8 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
  * the final idle period. Each period is two half-words.
  */
 #define PWM_MOD_GROUPED_MAX_PERIODS(nbits) \
-	((((nbits) + PWM_MOD_PREROLL_MAX_BITS) * PWM_MOD_TICKS_PER_BIT + \
+	((((nbits) + PWM_MOD_PREROLL_MAX_BITS + PWM_MOD_POSTROLL_MAX_BITS) * \
+	   PWM_MOD_TICKS_PER_BIT + \
 	  PWM_MOD_LEAD_IN_MAX_TICKS + 8U + \
 	  PWM_MOD_LEAD_OUT_TICKS) / PWM_MOD_GROUPED_TOP + 2U)
 
@@ -196,5 +200,14 @@ uint32_t pwm_modulator_dsb_lead_in(void);
  */
 int pwm_modulator_set_preroll(unsigned int nbits);
 unsigned int pwm_modulator_preroll(void);
+
+/**
+ * Post-roll: @p nbits alternating bits sent after the packet's last bit
+ * (starting opposite to it) before the rotation returns to 0 deg, so the
+ * receiver's last-bit decision sees a packet frequency rather than the
+ * return. 0 .. PWM_MOD_POSTROLL_MAX_BITS.
+ */
+int pwm_modulator_set_postroll(unsigned int nbits);
+unsigned int pwm_modulator_postroll(void);
 
 #endif /* PWM_MODULATOR_H_ */

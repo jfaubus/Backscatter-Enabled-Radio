@@ -209,6 +209,23 @@ unsigned int pwm_modulator_preroll(void)
 	return preroll_bits;
 }
 
+static unsigned int postroll_bits;
+static size_t stream_nbits;	// packet bits of the build in progress
+
+int pwm_modulator_set_postroll(unsigned int nbits)
+{
+	if (nbits > PWM_MOD_POSTROLL_MAX_BITS) {
+		return -EINVAL;
+	}
+	postroll_bits = nbits;
+	return 0;
+}
+
+unsigned int pwm_modulator_postroll(void)
+{
+	return postroll_bits;
+}
+
 /*
  * Bit value at virtual index @p i of pre-roll + packet: pre-roll bits
  * alternate and end opposite to the packet's first bit, like an extended
@@ -222,6 +239,13 @@ static unsigned int stream_bit(const uint8_t *bits, size_t i)
 		return b0 ^ ((unsigned int)(preroll_bits - i) & 1U);
 	}
 	i -= preroll_bits;
+	if (i >= stream_nbits) {
+		// Post-roll: alternate, starting opposite to the last packet bit
+		size_t last = stream_nbits - 1U;
+		unsigned int bl = (bits[last / 8U] >> (last % 8U)) & 1U;
+
+		return bl ^ ((unsigned int)(i - last) & 1U);
+	}
 	return (bits[i / 8U] >> (i % 8U)) & 1U;
 }
 
@@ -248,7 +272,7 @@ static bool tick_next(struct tick_gen *g, uint8_t *code)
 		return true;
 	}
 
-	if (g->bit < g->nbits + preroll_bits) {
+	if (g->bit < g->nbits + preroll_bits + postroll_bits) {
 		unsigned int b = stream_bit(g->bits, g->bit);
 
 		state = ((g->phase + PHASE_HALF_STATE) >> 30) & 3U;
@@ -392,6 +416,7 @@ int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
 		return -EINVAL;
 	}
 
+	stream_nbits = nbits;
 	return pack_grouped(ssb_next, &g, out, out_max_periods);
 }
 
@@ -457,7 +482,7 @@ static bool dsb_next(void *ctx, uint8_t *code)
 		return true;
 	}
 
-	if (g->bit < g->nbits + preroll_bits) {
+	if (g->bit < g->nbits + preroll_bits + postroll_bits) {
 		unsigned int b = stream_bit(g->bits, g->bit);
 
 		*code = (g->phase >> 31) ? (uint8_t)(g->base | g->mask) : g->base;
@@ -493,6 +518,7 @@ int pwm_modulator_build_grouped_dsb_pair(const uint8_t *bits, size_t nbits,
 		return -EINVAL;
 	}
 
+	stream_nbits = nbits;
 	return pack_grouped(dsb_next, &g, out, out_max_periods);
 }
 
