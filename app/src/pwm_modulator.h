@@ -50,6 +50,9 @@
 /** Longest DSB-pair lead-in "sw leadin" allows (400 us); sizes the Grouped buffer. */
 #define PWM_MOD_LEAD_IN_MAX_TICKS (400U * PWM_MOD_TICKS_PER_BIT)
 
+/** Longest pre-roll "sw preroll" allows, in bits (1 us each). */
+#define PWM_MOD_PREROLL_MAX_BITS 64U
+
 /*
  * Bit 15 of each channel value: set means the channel is high from the start
  * of the period until the counter reaches the compare value, then low.
@@ -112,7 +115,8 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
  * the final idle period. Each period is two half-words.
  */
 #define PWM_MOD_GROUPED_MAX_PERIODS(nbits) \
-	(((nbits) * PWM_MOD_TICKS_PER_BIT + PWM_MOD_LEAD_IN_MAX_TICKS + 8U + \
+	((((nbits) + PWM_MOD_PREROLL_MAX_BITS) * PWM_MOD_TICKS_PER_BIT + \
+	  PWM_MOD_LEAD_IN_MAX_TICKS + 8U + \
 	  PWM_MOD_LEAD_OUT_TICKS) / PWM_MOD_GROUPED_TOP + 2U)
 
 /** Function form of PWM_MOD_GROUPED_MAX_PERIODS(). */
@@ -179,5 +183,14 @@ uint8_t pwm_modulator_pair_base(unsigned int line, unsigned int other);
  */
 int pwm_modulator_set_dsb_lead_in(uint32_t ticks);
 uint32_t pwm_modulator_dsb_lead_in(void);
+
+/**
+ * Pre-roll: @p nbits alternating bits sent before the packet's first bit,
+ * continuing the preamble's 0/1 alternation into it, so the switch is already
+ * rotating when the preamble starts. 0 (default) .. PWM_MOD_PREROLL_MAX_BITS.
+ * Applies to the Grouped SSB and DSB-pair builders.
+ */
+int pwm_modulator_set_preroll(unsigned int nbits);
+unsigned int pwm_modulator_preroll(void);
 
 #endif /* PWM_MODULATOR_H_ */

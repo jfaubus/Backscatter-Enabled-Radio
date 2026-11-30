@@ -192,6 +192,38 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
  * the period (its compare) plus optionally at the period start (its start
  * level). The tick stream is the same one pwm_modulator_build() uses.
  */
+static unsigned int preroll_bits;
+
+int pwm_modulator_set_preroll(unsigned int nbits)
+{
+	if (nbits > PWM_MOD_PREROLL_MAX_BITS) {
+		return -EINVAL;
+	}
+	preroll_bits = nbits;
+	return 0;
+}
+
+unsigned int pwm_modulator_preroll(void)
+{
+	return preroll_bits;
+}
+
+/*
+ * Bit value at virtual index @p i of pre-roll + packet: pre-roll bits
+ * alternate and end opposite to the packet's first bit, like an extended
+ * preamble.
+ */
+static unsigned int stream_bit(const uint8_t *bits, size_t i)
+{
+	unsigned int b0 = bits[0] & 1U;
+
+	if (i < preroll_bits) {
+		return b0 ^ ((unsigned int)(preroll_bits - i) & 1U);
+	}
+	i -= preroll_bits;
+	return (bits[i / 8U] >> (i % 8U)) & 1U;
+}
+
 struct tick_gen {
 	const uint8_t *bits;
 	size_t nbits;
@@ -215,8 +247,8 @@ static bool tick_next(struct tick_gen *g, uint8_t *code)
 		return true;
 	}
 
-	if (g->bit < g->nbits) {
-		unsigned int b = (g->bits[g->bit / 8U] >> (g->bit % 8U)) & 1U;
+	if (g->bit < g->nbits + preroll_bits) {
+		unsigned int b = stream_bit(g->bits, g->bit);
 
 		state = ((g->phase + PHASE_HALF_STATE) >> 30) & 3U;
 		*code = phase_codes[state];
@@ -424,8 +456,8 @@ static bool dsb_next(void *ctx, uint8_t *code)
 		return true;
 	}
 
-	if (g->bit < g->nbits) {
-		unsigned int b = (g->bits[g->bit / 8U] >> (g->bit % 8U)) & 1U;
+	if (g->bit < g->nbits + preroll_bits) {
+		unsigned int b = stream_bit(g->bits, g->bit);
 
 		*code = (g->phase >> 31) ? (uint8_t)(g->base | g->mask) : g->base;
 		g->phase += b ? PHASE_INC_ONE : PHASE_INC_ZERO;
