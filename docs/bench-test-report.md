@@ -15,7 +15,7 @@ Findings so far:
 - **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets. A pre-roll of 8–20 µs before the packet fixes four-load SSB (12 → about 1,000 packets).
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: build the raw-bit receiver and repeat the power measurements; single-sideband with a 20 µs pre-roll is now the boot default and confirmed on the sniffer.
+Next step: find why the residual bit errors rise toward the end of the packet, re-measure the pairs with the raw receiver, and repeat the power measurements; single-sideband with a 20 µs pre-roll is the boot default, and the raw receiver shows at least 95% of its packets synced with 99.6% of them bit-exact.
 
 ## Test setup
 
@@ -428,6 +428,28 @@ So both remaining failures had the same cause as the adjacent pairs: within the 
 
 Every good packet carried the boot payload, and RESETREAS stayed clear after both runs. Single-sideband now works from power-up at about 70× its rate without the pre-roll, with the strongest RSSI of any pattern.
 
+## Raw-bit receiver
+
+A raw receiver confirms the pre-roll fix bit by bit. With an 8 or 20 µs pre-roll it syncs on at least 95% of the tag's single-sideband packets and 99.4–99.7% of those have every bit right; without the pre-roll it syncs on 0.5% of them.
+
+**Setup.** The nRF Sniffer dongle (nRF52840) was reflashed over its USB bootloader with `raw_rx` (branch `raw_rx`, commits `e696a72` and `e16fc2e`). Its RADIO runs BLE 1M on channel 38 and syncs on the advertising access address 0x8E89BED6 with CRC checking and de-whitening off and a fixed 42-byte length, so every sync returns the raw on-air bits that follow. Each sync is printed over USB serial with its RSSI and a timestamp. On the host, `ref.c` builds the tag's exact on-air bytes with the tag's own `ble_adv.c`, and `rx_an.py` compares the 224 bits after the access address (PDU header, AdvA, AdvData, CRC) and reports exact packets and the bit error rate by position. Syncs whose AdvA is wrong in 8 or more bits come from other devices on channel 38 and are set aside; a check against bit-shifted copies of the tag's packet found no shifted tag packets among them. The sniffer firmware can be restored the same way (`sniffer_nrf52840dongle_nrf52840_5.0.0.zip`).
+
+**Pre-roll 0 vs 20 µs.** Four-load SSB, 72 bpm, 1 ms period, 20 s per run. The tag sends a packet every 2.75 ms, about 7,270 per run:
+
+| Pre-roll | Tag packets synced | Sync rate | All 224 bits right | Bit error rate, first → last 16 bits |
+| --- | --- | --- | --- | --- |
+| 20 µs (boot default) | 7,048 | ≥ 95% | 99.6% | 0.00% → 0.12% |
+| 20 µs (repeat) | 7,036 | ≥ 95% | 99.7% | 0.00% → 0.13% |
+| 8 µs | 6,999 | ≥ 95% | 99.4% | 0.01% → 0.09% |
+| 0 | 34 | 0.5% | 79% | 1.5% in bits 0–15, then 0% |
+| 0 (repeat) | 34 | 0.5% | 77% | 2.0% in bits 0–15, then 0% |
+
+The sync rate is a lower bound: the gaps in the timestamps suggest the receiver misses a tag packet when another device's packet arrives just before it.
+
+Without the pre-roll, the failure is at sync: 99.5% of packets never pass the preamble and access address, and those that do still have errors right after it (PDU header bit 11 is wrong in 21% of them), then none. That is the settling transient caught at the start of the packet. With the pre-roll the small residual error rate rises steadily from the header to the CRC, mostly as whole packets with 10 or more errors rather than scattered bits, which points at something slow later in the packet, possibly the same slow phase drift seen on the analyzer.
+
+The sniffer had been reporting only about 20 of the tag's roughly 365 packets per second, so every sniffer count in this report understates the true packet rate by more than 10×. The comparisons between patterns still hold, because every pattern was counted the same way.
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -466,6 +488,8 @@ Double-sideband works for demos and data collection; single-sideband now works t
 ## Appendix: commands, branches and commits
 
 The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM four-load single-sideband at 72 bpm with a 20 µs pre-roll and idle on each pattern's first code (commit a28bebc), with a 1 ms period.
+
+The raw-bit receiver for the nRF52840 dongle and its host tools (`ref.c`, `rx_read.py`, `rx_an.py`) are in `raw_rx/` on the branch `raw_rx`, with a README for building, flashing and restoring the sniffer.
 
 | Shell command | Branch | Purpose |
 | --- | --- | --- |
