@@ -4,7 +4,7 @@
 
 ## Summary
 
-The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the SP4T's 180° state corrupts the switching.
+The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the SP4T only switches cleanly when one select line stays low.
 
 Findings so far:
 
@@ -12,10 +12,10 @@ Findings so far:
 - **The tag PCB's switch path fails at 32 MHz QSPI clock;** 16 MHz and below are clean. Cause still unknown.
 - **The PWM WaveForm decoder plays any value shorter than 6 ticks twice,** capping rotation at 1.33 MHz. The Grouped decoder runs cleanly at fixed 4-tick periods.
 - **The PWM peripheral matches SPIM3** with the same double-sideband waveform.
-- **The 180° state (both select lines high) is faulty when switching:** every pattern that uses it loses 5–150× of its packets, it is clean when held still, and a resolder did not fix it. A scope check shows the select lines drive the state correctly, with ~20 ns edges, so the fault is on the RF side.
+- **Only patterns that keep one select line low decode well:** 0°↔90° and 0°↔270° give 1,000–1,400 packets, while every pair with a line held high, both diagonal pairs and four-load SSB lose 8–150×. The select lines are clean on a scope, so the fault is in the switch or its supply, not the 180° load.
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: the select lines are verified on a scope, so check the SP4T truth table for the both-high state and look at the RF port or a detector on transitions into and out of 180°.
+Next step: find the PE42440's VDD on the schematic; if it is below about 3.1 V, the 3.4 V select lines exceed its control-input limit, so add series resistors or a divider and rerun the pair test.
 
 ## Test setup
 
@@ -236,7 +236,7 @@ Packet counts are per 40 s. Single-sideband consistently had the strongest chann
 
 ## The 180° state
 
-Every switching pattern that uses the 180° state (code 3, `11`: Mod_Sel1 on P0.22 and Mod_Sel0 on P0.23 both high) loses 5–150× of its packets, and a resolder of the 180° load did not fix it.
+Every switching pattern that uses the 180° state (code 3, `11`: Mod_Sel1 on P0.22 and Mod_Sel0 on P0.23 both high) loses 5–150× of its packets, and a resolder of the 180° load did not fix it. The diagonal pairs later showed the fault is wider than this one state (see [Diagonal pairs and the switch truth table](#diagonal-pairs-and-the-switch-truth-table)).
 
 The pair test sends the double-sideband waveform on one select line while the other is held (`sw dsbpair`), covering each pair of adjacent loads. Packets per 40 s, bad CRC in brackets:
 
@@ -287,6 +287,40 @@ The first run of the Mod_Sel1 held-high case read 0 V; two reruns, one with that
 - Requesting waveform data with no trigger, or killing a script mid-transfer, hangs the scope until a power cycle.
 - `:MEASure:CHANnel<n>:ITEM? <item>` works, but readouts can be stale; take several reads. RDELay and FDELay always return 0.
 
+## Diagonal pairs and the switch truth table
+
+Only the two pairs that switch between 0° and an adjacent load decode well. Every pattern with a select line held high, or with both lines switching, loses 8–40× of its packets, including both diagonal pairs. So the fault is not the 180° load itself.
+
+**Truth table.** The SP4T is a pSemi PE42440 ([datasheet](https://www.psemi.com/pdf/datasheets/pe42440ds.pdf), DOC-18014-3.01, Table 5). Its four RF ports are identical and it has no logic-select or enable pin, so both controls high is an ordinary state:
+
+| V2 | V1 | Path | Our state, if Mod_Sel0 drives V1 |
+| --- | --- | --- | --- |
+| 0 | 0 | RFC–RF1 | 0° |
+| 1 | 0 | RFC–RF2 | 270° |
+| 0 | 1 | RFC–RF3 | 90° |
+| 1 | 1 | RFC–RF4 | 180° |
+
+Which MCU pin drives V1 and which drives V2 is not yet confirmed from the schematic.
+
+**Diagonal pairs.** `sw dsbpair 2 0` (0° ↔ 180°) and `sw dsbpair 2 1` (90° ↔ 270°) toggle both lines together (commit `bae2b39` on `pwm_ssb_test`). They separate the two explanations the adjacent pairs left open: a bad 180° load, or bad switching between two ports that are not RF1. Over the air, PWM Grouped DSB, 1 ms period, 99 bpm payload, sniffer counts from t = 10–50 s:
+
+| Pair | Codes (Sel1:Sel0) | Ports (if Sel0 drives V1) | Packets (run 1 / run 2) | Bad CRC | ±2.4 MHz power (dBm) |
+| --- | --- | --- | --- | --- | --- |
+| 0° ↔ 270° | 00 ↔ 10 | RF1 ↔ RF2 | 1436 | 7.2% | −51.8 / −51.6 |
+| 0° ↔ 90° | 00 ↔ 01 | RF1 ↔ RF3 | 1205 / 1052 | 5.6–5.9% | −56.5 to −51.9 |
+| Diagonal 90° ↔ 270° | 01 ↔ 10 | RF3 ↔ RF2 | 116 / 123 | 0–1.7% | −51.7 to −49.5 |
+| 90° ↔ 180° | 01 ↔ 11 | RF3 ↔ RF4 | 101 | 2% | −50.6 / −49.6 |
+| Diagonal 0° ↔ 180° | 00 ↔ 11 | RF1 ↔ RF4 | 38 / 39 | 8–13% | −49.5 to −47.4 |
+
+Neither explanation holds: 90° ↔ 270° never uses 180° and is still 10× down, and 0° ↔ 180° includes RF1 and is the worst. In the two good pairs one select line stays low the whole time; every bad pattern, including four-load SSB, has a line held high or both lines switching. The bad pairs put 2–6 dB more energy into the sidebands yet decode worse, so the switch changes state strongly but the sideband is not clean FSK.
+
+**Datasheet limits that may matter.**
+
+- **Control voltage.** VDD is 2.65–3.3 V and control inputs must stay below VDD + 0.3 V. The select lines peak at 3.40 V, which exceeds that limit if the switch runs below about 3.1 V. Lines spend 25% of the time high on average in the good pairs and 50–75% in the bad ones, which fits a fault that grows with time spent high.
+- **Switching time.** 2 µs typical (50% control to 10/90% RF), against our 200–300 ns states. DSB still decodes, so the RF responds faster than that, but different code changes may take different paths through the switch's decoder.
+
+Open question: what voltage feeds the PE42440's VDD (pin 2)?
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -308,11 +342,11 @@ The burst current fits the CPU busy-waiting at 64 MHz in `pwm_pattern_send()`, a
 
 ## Open issues and next steps
 
-Double-sideband works for demos and data collection; single-sideband is blocked on the 180° state.
+Double-sideband works for demos and data collection; single-sideband is blocked until the switch handles a select line held high.
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| 180° state corrupts switching | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges | Scope the SP4T RF port (not the select lines, now verified) or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair; check the SP4T truth table for both controls high |
+| Switching with a select line held high corrupts packets | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load | Check the PE42440 VDD on the schematic (control inputs max VDD + 0.3 V; lines reach 3.40 V); then scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
 | Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
