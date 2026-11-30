@@ -15,7 +15,7 @@ Findings so far:
 - **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets. A pre-roll of 8–20 µs before the packet fixes four-load SSB (12 → about 1,000 packets).
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: find why the residual bit errors rise toward the end of the packet, re-measure the pairs with the raw receiver, and repeat the power measurements; single-sideband with a 20 µs pre-roll is the boot default, and the raw receiver shows at least 95% of its packets synced with 99.6% of them bit-exact.
+Next step: run a controlled range sweep (carrier antenna fixed relative to the tag, only the receiver moved), re-measure the pairs with the raw receiver, and repeat the power measurements; single-sideband with a 20 µs pre-roll is the boot default, and the raw receiver shows at least 95% of its packets synced with 99.6% of them bit-exact.
 
 ## Test setup
 
@@ -450,6 +450,36 @@ Without the pre-roll, the failure is at sync: 99.5% of packets never pass the pr
 
 The sniffer had been reporting only about 20 of the tag's roughly 365 packets per second, so every sniffer count in this report understates the true packet rate by more than 10×. The comparisons between patterns still hold, because every pattern was counted the same way.
 
+## Antenna layout and post-roll
+
+A first range sweep was abandoned: the antennas and the carrier position changed between points, and at most of them the tag was not backscattering at all. With a Molex antenna on the tag and a Taoglas on the signal generator, 3 inches apart, the link works again, and a 4-bit post-roll removes the last remaining position-specific error: a 2.5–5% error rate on the packet's last bit.
+
+**Range attempts.** Raw receiver, boot-default single-sideband, 30 s per point (about 10,900 packets sent):
+
+| Setup | Tag packets synced | All 224 bits right | RSSI (dBm) |
+| --- | --- | --- | --- |
+| ~5 in, original antennas and layout (earlier) | ≥ 95% | 99.6% | −40 |
+| Receiver at 3 ft | 9 (0.08%) | 9 of 9 | −42 |
+| Receiver at 2 ft, then 2 ft with the generator moved away, then 1 ft | 0 | — | — |
+| 9 in, swapped antenna | 82% | 40% | −76 |
+| 7 in, new antennas, then the generator moved to the middle, then the receiver next to the tag | 0 | — | — |
+| 3 in, Molex on the tag, Taoglas on the generator | 92% | 97.8% | −64 |
+
+At the zero points Spike also saw no tag sideband, and a continuous 2 MHz tone came back 30–35 dB below its earlier level, so the tag was getting too little carrier or its antenna path was not connected, not out of range. At 9 inches the errors were spread evenly through the packet (1.1% bit error rate), the signature of a noise-limited link rather than of settling. The −40 dBm RSSI at the original layout included a lot of carrier leaking into the channel. A real range curve needs the carrier antenna fixed relative to the tag while only the receiver moves.
+
+**Post-roll.** In the 3-inch setup the residual errors climbed toward the end of the packet, and the last bit (CRC bit 223) was wrong 10–20× as often as its neighbours. Right after the last bit the rotation returned to 0° at the centre frequency, which spoiled the receiver's decision on that bit. `sw postroll <bits>` (0–16, commit `33c5107` on `pwm_ssb_test`) sends alternating bits after the packet, starting opposite to its last bit, before the return. Raw receiver, 20 µs pre-roll, 30 s per run:
+
+| Post-roll | Synced | All bits right | Last bit wrong | Bits 220–222 wrong |
+| --- | --- | --- | --- | --- |
+| 0 | 97.0% | 95.3% | 2.52% | 0.20–0.22% |
+| 0 (repeat) | 96.6% | 90.9% | 5.01% | 0.24–0.41% |
+| 2 bits | 96.5% | 93.6% | 0.26% | 0.23–0.28% |
+| 4 bits | 93.9% | 88.9% | 0.28% | 0.16–0.33% |
+| 4 bits (repeat) | 91.0% | 97.3% | 0.34% | 0.33–0.40% |
+| 8 bits | 94.6% | 95.6% | 0.32% | 0.17–0.24% |
+
+Any post-roll of 2 bits or more brings the last bit down to its neighbours' error rate. The overall bit-exact rate varies too much between runs at this signal level (88.9% and 97.3% for the same 4-bit setting) to rank the settings; the remaining loss is random noise across the packet. A 4-bit post-roll is now the boot default (commit `a0401b9`), adding 4 µs to a burst of about 290 µs.
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -487,7 +517,7 @@ Double-sideband works for demos and data collection; single-sideband now works t
 
 ## Appendix: commands, branches and commits
 
-The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM four-load single-sideband at 72 bpm with a 20 µs pre-roll and idle on each pattern's first code (commit a28bebc), with a 1 ms period.
+The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM four-load single-sideband at 72 bpm with a 20 µs pre-roll, a 4-bit post-roll and idle on each pattern's first code (commit a0401b9), with a 1 ms period.
 
 The raw-bit receiver for the nRF52840 dongle and its host tools (`ref.c`, `rx_read.py`, `rx_an.py`) are in `raw_rx/` on the branch `raw_rx`, with a README for building, flashing and restoring the sniffer.
 
