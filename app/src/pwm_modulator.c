@@ -262,6 +262,34 @@ size_t pwm_modulator_grouped_max_periods(size_t nbits)
  * Pack a tick stream into Grouped periods: per line, a start level plus at
  * most one change at the compare. @p next returns false when the stream ends.
  */
+/*
+ * Code the Grouped patterns pad with and end on (and that GPIO holds between
+ * bursts). MOD_CODE_IDLE (00) by default; "sw idle" changes it to test whether
+ * the state held between bursts matters.
+ */
+static uint8_t grouped_idle = MOD_CODE_IDLE;
+
+static void pair_codes(unsigned int line, unsigned int other, uint8_t *base,
+		       uint8_t *mask);
+
+uint8_t pwm_modulator_pair_base(unsigned int line, unsigned int other)
+{
+	uint8_t base, mask;
+
+	pair_codes(line, other, &base, &mask);
+	return base;
+}
+
+void pwm_modulator_set_idle(uint8_t code)
+{
+	grouped_idle = code & 0x3U;
+}
+
+uint8_t pwm_modulator_idle(void)
+{
+	return grouped_idle;
+}
+
 static int pack_grouped(bool (*next)(void *ctx, uint8_t *code), void *ctx,
 			uint16_t *out, size_t out_max_periods)
 {
@@ -276,7 +304,7 @@ static int pack_grouped(bool (*next)(void *ctx, uint8_t *code), void *ctx,
 				more = next(ctx, &c[t]);
 			}
 			if (!more) {
-				c[t] = MOD_CODE_IDLE; // pad the last period
+				c[t] = grouped_idle; // pad the last period
 			}
 		}
 
@@ -309,9 +337,9 @@ static int pack_grouped(bool (*next)(void *ctx, uint8_t *code), void *ctx,
 	if (n >= out_max_periods) {
 		return -EINVAL;
 	}
-	out[2U * n] = grouped_value(MOD_CODE_IDLE & 1U, MOD_CODE_IDLE & 1U, 0U);
-	out[2U * n + 1U] = grouped_value((MOD_CODE_IDLE >> 1) & 1U,
-					 (MOD_CODE_IDLE >> 1) & 1U, 0U);
+	out[2U * n] = grouped_value(grouped_idle & 1U, grouped_idle & 1U, 0U);
+	out[2U * n + 1U] = grouped_value((grouped_idle >> 1) & 1U,
+					 (grouped_idle >> 1) & 1U, 0U);
 	n++;
 
 	return (int)n;

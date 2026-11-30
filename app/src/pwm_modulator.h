@@ -160,4 +160,14 @@ int pwm_modulator_build_grouped_pair_tone(uint32_t hz, unsigned int line,
 					  unsigned int other, uint16_t *out,
 					  size_t out_max_periods);
 
+/**
+ * Code (0..3) the Grouped patterns pad with and end on, which GPIO also holds
+ * between bursts. Defaults to MOD_CODE_IDLE (00).
+ */
+void pwm_modulator_set_idle(uint8_t code);
+uint8_t pwm_modulator_idle(void);
+
+/** First (base) code of a DSB pair / pair tone, same @p line / @p other as the builders. */
+uint8_t pwm_modulator_pair_base(unsigned int line, unsigned int other);
+
 #endif /* PWM_MODULATOR_H_ */

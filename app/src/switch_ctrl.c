@@ -68,6 +68,18 @@ static bool burst_dsb;
 // Which adjacent load pair the DSB pattern uses ("sw dsbpair")
 static unsigned int dsb_line;
 static unsigned int dsb_other;
+// "sw idle base": hold each pattern's first code between bursts
+static bool idle_base;
+
+// Pick the idle code for the next build (call with sw_lock held)
+static uint8_t idle_for_build(bool pair)
+{
+	if (idle_base) {
+		pwm_modulator_set_idle(pair ? pwm_modulator_pair_base(dsb_line, dsb_other)
+					    : MOD_CODE_PHASE_0);
+	}
+	return pwm_modulator_idle();
+}
 
 // Gap main() leaves between bursts; "sw period" changes it
 static atomic_t burst_period_ms = ATOMIC_INIT(SWITCH_CTRL_PERIOD_DEFAULT_MS);
@@ -285,7 +297,7 @@ int switch_ctrl_pattern_start(const uint8_t *bits, size_t nbits)
 	harvest_locked();
 
 	// Each burst starts on the idle code, so GPIO must hold it in between
-	held_code = MOD_CODE_IDLE;
+	held_code = use_grouped ? idle_for_build(use_dsb) : MOD_CODE_IDLE;
 	gpio_write_code(held_code);
 
 	if (use_grouped && use_dsb) {
@@ -793,6 +805,37 @@ static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_idle(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char usage[] =
+		"usage: idle [0..3 | base]  (code Sel1:Sel0, or each pattern's first code)";
+
+	if (argc == 2) {
+		if (strcmp(argv[1], "base") == 0) {
+			idle_base = true;
+		} else {
+			char *end;
+			unsigned long c = strtoul(argv[1], &end, 0);
+
+			if (*end != '\0' || c > 3U) {
+				shell_error(sh, "%s", usage);
+				return -EINVAL;
+			}
+			idle_base = false;
+			pwm_modulator_set_idle((uint8_t)c);
+		}
+	}
+	if (idle_base) {
+		shell_print(sh, "Grouped idle code: each pattern's first code%s",
+			    argc > 1 ? "; rebuild the pattern (sw adv / sw pairtone) to use it" : "");
+	} else {
+		shell_print(sh, "Grouped idle code %u%u (%s)%s", (pwm_modulator_idle() >> 1) & 1U,
+			    pwm_modulator_idle() & 1U, code_name(pwm_modulator_idle()),
+			    argc > 1 ? "; rebuild the pattern (sw adv / sw pairtone) to use it" : "");
+	}
+	return 0;
+}
+
 static int cmd_drive(const struct shell *sh, size_t argc, char **argv)
 {
 	if (argc == 2) {
@@ -827,7 +870,7 @@ static int cmd_pairtone(const struct shell *sh, size_t argc, char **argv)
 
 	k_mutex_lock(&sw_lock, K_FOREVER);
 	harvest_locked();
-	held_code = MOD_CODE_IDLE;
+	held_code = idle_for_build(true);
 	gpio_write_code(held_code);
 	len = pwm_modulator_build_grouped_pair_tone((uint32_t)hz, dsb_line, dsb_other,
 						    grp_buf, ARRAY_SIZE(grp_buf) / 2U);
@@ -898,6 +941,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(idle, NULL, "Idle code between Grouped bursts: idle [0..3 | base]",
+		      cmd_idle, 1, 1),
 	SHELL_CMD_ARG(drive, NULL, "Select-line drive strength: drive [std|high]",
 		      cmd_drive, 1, 1),
 	SHELL_CMD_ARG(pairtone, NULL, "Square wave on the sw dsbpair pair: pairtone <hz>",
