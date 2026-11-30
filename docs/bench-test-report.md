@@ -15,7 +15,7 @@ Findings so far:
 - **Only patterns that keep one select line low decode well:** 0°↔90° and 0°↔270° give 1,000–1,400 packets, while every pair with a line held high, both diagonal pairs and four-load SSB lose 8–150×. The select lines are clean on a scope, so the fault is in the switch or its supply, not the 180° load.
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: find the PE42440's VDD on the schematic; if it is below about 3.1 V, the 3.4 V select lines exceed its control-input limit, so add series resistors or a divider and rerun the pair test.
+Next step: measure each held code's reflection through the switch tree with a VNA, check the HMC190B's behaviour with equal control inputs, and look at the switching on a sub-microsecond time scale; drive strength, spectrum, burst envelope and slow phase show no fault.
 
 ## Test setup
 
@@ -236,7 +236,7 @@ Packet counts are per 40 s. Single-sideband consistently had the strongest chann
 
 ## The 180° state
 
-Every switching pattern that uses the 180° state (code 3, `11`: Mod_Sel1 on P0.22 and Mod_Sel0 on P0.23 both high) loses 5–150× of its packets, and a resolder of the 180° load did not fix it. The diagonal pairs later showed the fault is wider than this one state (see [Diagonal pairs and the switch truth table](#diagonal-pairs-and-the-switch-truth-table)).
+Every switching pattern that uses the 180° state (code 3, `11`: Mod_Sel1 on P0.22 and Mod_Sel0 on P0.23 both high) loses 5–150× of its packets, and a resolder of the 180° load did not fix it. The diagonal pairs later showed the fault is wider than this one state (see [Diagonal pairs and the switch tree](#diagonal-pairs-and-the-switch-tree)).
 
 The pair test sends the double-sideband waveform on one select line while the other is held (`sw dsbpair`), covering each pair of adjacent loads. Packets per 40 s, bad CRC in brackets:
 
@@ -287,39 +287,71 @@ The first run of the Mod_Sel1 held-high case read 0 V; two reruns, one with that
 - Requesting waveform data with no trigger, or killing a script mid-transfer, hangs the scope until a power cycle.
 - `:MEASure:CHANnel<n>:ITEM? <item>` works, but readouts can be stale; take several reads. RDELay and FDELay always return 0.
 
-## Diagonal pairs and the switch truth table
+## Diagonal pairs and the switch tree
 
 Only the two pairs that switch between 0° and an adjacent load decode well. Every pattern with a select line held high, or with both lines switching, loses 8–40× of its packets, including both diagonal pairs. So the fault is not the 180° load itself.
 
-**Truth table.** The SP4T is a pSemi PE42440 ([datasheet](https://www.psemi.com/pdf/datasheets/pe42440ds.pdf), DOC-18014-3.01, Table 5). Its four RF ports are identical and it has no logic-select or enable pin, so both controls high is an ordinary state:
+**Switch topology.** The SP4T is built from three Analog Devices HMC190BMS8E SPDTs in a tree. Each is driven by a select line and its inverse from a Nexperia 74AUP2G04-Q100 dual inverter powered at 3.3 V. An earlier version of this section used the pSemi PE42440 truth table, taken from a provisional firmware comment; that part is not on the board, so its truth table, 2 µs switching time and control-voltage limit do not apply. Which select line drives the first-stage SPDT is not yet confirmed.
 
-| V2 | V1 | Path | Our state, if Mod_Sel0 drives V1 |
-| --- | --- | --- | --- |
-| 0 | 0 | RFC–RF1 | 0° |
-| 1 | 0 | RFC–RF2 | 270° |
-| 0 | 1 | RFC–RF3 | 90° |
-| 1 | 1 | RFC–RF4 | 180° |
+**Diagonal pairs.** `sw dsbpair 2 0` (0° ↔ 180°) and `sw dsbpair 2 1` (90° ↔ 270°) toggle both lines together (commit `bae2b39` on `pwm_ssb_test`). They separate the two explanations the adjacent pairs left open: a bad 180° load, or bad switching between two loads that are not 0°. Over the air, PWM Grouped DSB, 1 ms period, 99 bpm payload, sniffer counts from t = 10–50 s:
 
-Which MCU pin drives V1 and which drives V2 is not yet confirmed from the schematic.
-
-**Diagonal pairs.** `sw dsbpair 2 0` (0° ↔ 180°) and `sw dsbpair 2 1` (90° ↔ 270°) toggle both lines together (commit `bae2b39` on `pwm_ssb_test`). They separate the two explanations the adjacent pairs left open: a bad 180° load, or bad switching between two ports that are not RF1. Over the air, PWM Grouped DSB, 1 ms period, 99 bpm payload, sniffer counts from t = 10–50 s:
-
-| Pair | Codes (Sel1:Sel0) | Ports (if Sel0 drives V1) | Packets (run 1 / run 2) | Bad CRC | ±2.4 MHz power (dBm) |
-| --- | --- | --- | --- | --- | --- |
-| 0° ↔ 270° | 00 ↔ 10 | RF1 ↔ RF2 | 1436 | 7.2% | −51.8 / −51.6 |
-| 0° ↔ 90° | 00 ↔ 01 | RF1 ↔ RF3 | 1205 / 1052 | 5.6–5.9% | −56.5 to −51.9 |
-| Diagonal 90° ↔ 270° | 01 ↔ 10 | RF3 ↔ RF2 | 116 / 123 | 0–1.7% | −51.7 to −49.5 |
-| 90° ↔ 180° | 01 ↔ 11 | RF3 ↔ RF4 | 101 | 2% | −50.6 / −49.6 |
-| Diagonal 0° ↔ 180° | 00 ↔ 11 | RF1 ↔ RF4 | 38 / 39 | 8–13% | −49.5 to −47.4 |
+| Pair | Codes (Sel1:Sel0) | Packets (run 1 / run 2) | Bad CRC | ±2.4 MHz power (dBm) |
+| --- | --- | --- | --- | --- |
+| 0° ↔ 270° | 00 ↔ 10 | 1436 | 7.2% | −51.8 / −51.6 |
+| 0° ↔ 90° | 00 ↔ 01 | 1205 / 1052 | 5.6–5.9% | −56.5 to −51.9 |
+| Diagonal 90° ↔ 270° | 01 ↔ 10 | 116 / 123 | 0–1.7% | −51.7 to −49.5 |
+| 90° ↔ 180° | 01 ↔ 11 | 101 | 2% | −50.6 / −49.6 |
+| Diagonal 0° ↔ 180° | 00 ↔ 11 | 38 / 39 | 8–13% | −49.5 to −47.4 |
 
 Neither explanation holds: 90° ↔ 270° never uses 180° and is still 10× down, and 0° ↔ 180° includes RF1 and is the worst. In the two good pairs one select line stays low the whole time; every bad pattern, including four-load SSB, has a line held high or both lines switching. The bad pairs put 2–6 dB more energy into the sidebands yet decode worse, so the switch changes state strongly but the sideband is not clean FSK.
 
-**Datasheet limits that may matter.**
+Still to check: the HMC190B's behaviour when its two control inputs are briefly equal, and the 74AUP2G04's delay at 3.3 V, which sets how long that overlap lasts on each switch. Neither datasheet could be retrieved yet.
 
-- **Control voltage.** VDD is 2.65–3.3 V and control inputs must stay below VDD + 0.3 V. The select lines peak at 3.40 V, which exceeds that limit if the switch runs below about 3.1 V. Lines spend 25% of the time high on average in the good pairs and 50–75% in the bad ones, which fits a fault that grows with time spent high.
-- **Switching time.** 2 µs typical (50% control to 10/90% RF), against our 200–300 ns states. DSB still decodes, so the RF responds faster than that, but different code changes may take different paths through the switch's decoder.
+## Drive strength, spectrum, envelope and phase
 
-Open question: what voltage feeds the PE42440's VDD (pin 2)?
+None of four follow-up tests finds a fault in the bad pairs' signal on time scales slower than about 4 µs. The only difference is a slow phase drift within each burst, twice as large in the bad pairs but far too small to stop a BLE receiver.
+
+**Drive strength.** `sw drive std|high` switches the select lines between the nRF52840's standard (S0S1) and high (H0H1) drive (commit `9277940` on `pwm_ssb_test`). Standard is the lowest setting available. Over the air, same setup as the diagonal pairs:
+
+| Pair | Standard drive (run 1 / repeat) | High drive | Bad CRC |
+| --- | --- | --- | --- |
+| 0° ↔ 90° (good) | 555 / 665 | 547 | 8–10% |
+| 90° ↔ 180° (bad) | 77 | 58 | 2–5% |
+| Diagonal 0° ↔ 180° (worst) | 18 / 22 | 20 | 5–15% |
+
+Drive strength changes nothing, so edge currents coupling through the weak grounding near the switch are an unlikely cause. All counts were about half those of earlier sessions, for every pair alike.
+
+**Spectrum of a 2 MHz square wave.** Each pair played `sw pairtone 2000000` (`sw period 0`), 10 kHz RBW, 8 s max hold. Harmonics are relative to the 2 MHz tone:
+
+| Pair | Tone at +2 MHz (dBm) | 2nd harmonic (dBc) | 3rd harmonic (dBc) | Floor (dBm) |
+| --- | --- | --- | --- | --- |
+| 0° ↔ 90° good (run 1 / repeat) | −55.9 / −55.2 | −28.6 / −29.2 | −11.1 / −11.8 | −68.4 / −68.2 |
+| 0° ↔ 270° good | −57.0 | −33.1 | −10.9 | −68.4 |
+| 270° ↔ 180° bad | −53.7 | −28.1 | −10.4 | −67.3 |
+| 90° ↔ 180° bad | −54.0 | −28.5 | −11.1 | −67.7 |
+| Diagonal 90° ↔ 270° bad | −54.3 | −26.7 | −10.1 | −67.5 |
+| Diagonal 0° ↔ 180° worst | −51.8 | −26.3 | −11.0 | −67.7 |
+
+Every pair switches as a clean square wave (an ideal one gives −9.5 dBc at the 3rd harmonic). The 2nd harmonic, which a glitch would raise, differs by only 2–3 dB. A matching spectrum of the real BLE packets was not usable, because GFSK spreads into one ~1 MHz hump rather than two tones.
+
+**Burst envelope.** Spike's zero-span mode (`:FETCH:ZS? 1`, IQ at the carrier + 2 MHz, 250 kHz IF bandwidth, 486 kS/s) recorded 30–40 bursts per pair. Every pair rises in 30–50 µs, holds a flat level for about 390 µs with no droop, and ends cleanly; the bad 180° pairs are as clean as the best good pair. A ±5 dB beating appeared on one good and one bad pair, so it comes from the analyzer. Between bursts the analyzer still reads about −52 dBm in this channel, which limits on/off contrast to 5–10 dB.
+
+**Phase.** From the same IQ, each burst's phase was fitted to a straight line over its flat part. Signal-to-noise was 35–39 dB for every pair:
+
+| Pair | Phase wander, rms (run 1 / run 2) | Largest phase step | Frequency drift across the burst |
+| --- | --- | --- | --- |
+| 0° ↔ 90° good (repeat 15.9°) | 15.1 / 15.7° | 35–36° | 163–192 Hz |
+| 0° ↔ 270° good | 13.4 / 12.5° | 28–33° | 181–190 Hz |
+| 270° ↔ 180° bad | 28.0 / 27.1° | 51–52° | 366–394 Hz |
+| 90° ↔ 180° bad | 28.9 / 29.1° | 49–50° | 539–544 Hz |
+| Diagonal 90° ↔ 270° bad | 29.3° | 50.7° | 393 Hz |
+| Diagonal 0° ↔ 180° worst | 25.0° | 57.8° | 258 Hz |
+
+This is the first measure that splits all six pairs correctly: bad pairs wander about twice as much. The spectrum of the phase residual has the same shape for good and bad pairs, with no line at the burst rate or any other frequency, so the difference is slow drift within the burst. Run 1's 0° ↔ 90° phase spectrum sat about 25 dB below every other trace, including its own repeat, and was left out; run 1's diagonals were lost when the carrier dropped mid-run.
+
+A BLE receiver tolerates drift a hundred times larger, so this drift does not explain the packet loss on its own. The bad pairs fail mostly by not being detected (their CRC error rate is lower, 0–5% against 6–10%), which points at preamble and access-address sync, a time scale of 1 µs that the analyzer cannot resolve.
+
+Next: measure each held code's reflection at 2.4236 GHz through the switch tree with a VNA, and look at the switching on a sub-microsecond time scale.
 
 ## Power measurements (PPK2)
 
@@ -346,7 +378,7 @@ Double-sideband works for demos and data collection; single-sideband is blocked 
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| Switching with a select line held high corrupts packets | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load | Check the PE42440 VDD on the schematic (control inputs max VDD + 0.3 V; lines reach 3.40 V); then scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
+| Switching with a select line held high corrupts packets | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift | Measure each held code's reflection with a VNA; check the HMC190B with equal control inputs; then scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
 | Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
