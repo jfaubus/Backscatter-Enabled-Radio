@@ -4,7 +4,7 @@
 
 ## Summary
 
-The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the switch tree settles slowly after a state change; idling on each pattern's first code fixes the double-sideband pairs.
+The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but its packets were lost to the switch tree's slow settling after a state change. Idling on each pattern's first code fixes the double-sideband pairs, and an 8–20 µs pre-roll fixes single-sideband (about 1,000 packets per 40 s).
 
 Findings so far:
 
@@ -12,10 +12,10 @@ Findings so far:
 - **The tag PCB's switch path fails at 32 MHz QSPI clock;** 16 MHz and below are clean. Cause still unknown.
 - **The PWM WaveForm decoder plays any value shorter than 6 ticks twice,** capping rotation at 1.33 MHz. The Grouped decoder runs cleanly at fixed 4-tick periods.
 - **The PWM peripheral matches SPIM3** with the same double-sideband waveform.
-- **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets.
+- **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets. A pre-roll of 8–20 µs before the packet fixes four-load SSB (12 → about 1,000 packets).
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: the switch tree settles in 5–20 µs, so add a pre-roll of 20 µs or more to four-load single-sideband and retest it and the 0°↔180° diagonal, which are still bad.
+Next step: make a 20 µs pre-roll the default, then build the raw-bit receiver and repeat the power measurements.
 
 ## Test setup
 
@@ -395,6 +395,30 @@ At 20 µs and beyond the pair matches the idle-matched control, so a 20 µs lead
 
 Two patterns are still bad with no change of state before the burst: the 0° ↔ 180° diagonal (38 packets, as before) and four-load SSB (23). Both start on 00, the idle code, so settling from the idle state does not explain them. Four-load SSB moves into states it has not held for about 1 ms within the first microseconds of the packet, so a pre-roll (rotating for 20 µs or more before the preamble) is the next test for it.
 
+## Pre-roll: single-sideband works
+
+A pre-roll of 8 µs before the packet lifts four-load single-sideband from 12 to about 1,000 packets per 40 s, with 2–4% bad CRC. The 0° ↔ 180° diagonal needs more: 772 packets at 20 µs and 1,338 at 64 µs.
+
+`sw preroll <bits>` (0–64, 1 µs each; commit `99919a0` on `pwm_ssb_test`) sends alternating bits before the packet that continue the preamble's 0/1 alternation into it, so the switch is already rotating through every state the packet uses when the preamble starts. It applies to the Grouped SSB and DSB-pair builders; a lead-in only holds one code still, which cannot help a pattern that already starts on the idle code. Over the air, idle = first code, 1 ms period, carrier −49 to −58 dBm:
+
+| Run | Pattern | Pre-roll (µs) | Packets | Bad CRC | +2.4 / −2.4 MHz (dBm) |
+| --- | --- | --- | --- | --- | --- |
+| P1 | Four-load SSB | 0 | 12 | 0% | −46.9 / −62.9 |
+| P2 | Four-load SSB | 8 | 996 | 1.9% | −47.6 / −60.7 |
+| P3 | Four-load SSB | 20 | 1,017 | 3.3% | −48.9 / −62.1 |
+| P4 | Four-load SSB | 40 | 817 | 4.4% | −55.6 / −65.4 |
+| P5 | Four-load SSB | 64 | 806 | 3.6% | −64.8 / −68.7 |
+| P6 (repeat of P1) | Four-load SSB | 0 | 14 | 7.1% | −52.0 / −64.6 |
+| Q1 | Diagonal 0° ↔ 180° | 0 | 24 | 0% | −56.1 / −53.8 |
+| Q2 | Diagonal 0° ↔ 180° | 20 | 772 | 5.7% | −57.9 / −56.4 |
+| Q3 | Diagonal 0° ↔ 180° | 64 | 1,338 | 3.4% | −66.2 / −67.5 |
+| R1 (control) | 0° ↔ 90° | 0 | 850 | 4.8% | −54.6 / −54.6 |
+| R2 (control) | 0° ↔ 90° | 64 | 733 | 3.8% | −58.8 / −66.6 |
+
+Single-sideband now decodes as well as the double-sideband pairs, and the pre-roll does not hurt the good pair (850 → 733 is within the ~2× run-to-run spread). The image suppression was 13–16 dB at 0–20 µs, in line with the earlier 14–17 dB. The Spike band powers fell for every 64 µs run, including the DSB control, for reasons not yet understood, so the suppression figures at 40–64 µs are not reliable.
+
+So both remaining failures had the same cause as the adjacent pairs: within the first microseconds of the packet the switch tree entered states it had not held for about 1 ms, and each needs 5–20 µs to settle. The diagonal, which flips both lines together on every transition, needs the longest. A 20 µs pre-roll covers single-sideband with margin and costs about 5% more switching per burst.
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -416,12 +440,12 @@ The burst current fits the CPU busy-waiting at 64 MHz in `pwm_pattern_send()`, a
 
 ## Open issues and next steps
 
-Double-sideband works for demos and data collection; single-sideband is blocked by the switch tree's slow settling after a state change.
+Double-sideband works for demos and data collection; single-sideband now works too, with an 8–20 µs pre-roll.
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| Switch tree settles slowly after a state change | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift; idling on each pair's first code (sw idle base, now the default) fixes the non-00 pairs | Settling is 5–20 µs (sw leadin sweep); add a pre-roll of 20 µs or more to four-load SSB and retest it and the 0°↔180° diagonal; if needed, scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
-| Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
+| Switch tree settles slowly after a state change | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift; idling on each pair's first code (sw idle base, now the default) fixes the non-00 pairs; a pre-roll of 8–20 µs fixes four-load SSB and 20–64 µs fixes the 0°↔180° diagonal | Make a 20 µs pre-roll the default; find the settling mechanism (HMC190B datasheet); if needed, scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
+| Single-sideband over the air | Works: about 1,000 packets per 40 s with an 8–20 µs pre-roll, 2–4% bad CRC, 13–16 dB image suppression | Make the pre-roll the default; measure image suppression conducted |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
 | PPK2 power figures | 1.43 mA average, but a second supply was probably present and the debugger could not connect | Repeat with the PPK2 as the only supply and the debugger disconnected |
