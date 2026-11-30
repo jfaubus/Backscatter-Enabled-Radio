@@ -158,12 +158,22 @@ static void gpio_write_code(uint8_t code)
 	SW_PORT->OUT = (SW_PORT->OUT & ~SW_MASK) | bits;
 }
 
+// Select-line drive strength ("sw drive"): standard (S0S1) or high (H0H1)
+static nrf_gpio_pin_drive_t sel_drive = NRF_GPIO_PIN_S0S1;
+
+static void sel_pins_cfg(void)
+{
+	nrf_gpio_cfg(SW_PIN_SEL0, NRF_GPIO_PIN_DIR_OUTPUT, NRF_GPIO_PIN_INPUT_DISCONNECT,
+		     NRF_GPIO_PIN_NOPULL, sel_drive, NRF_GPIO_PIN_NOSENSE);
+	nrf_gpio_cfg(SW_PIN_SEL1, NRF_GPIO_PIN_DIR_OUTPUT, NRF_GPIO_PIN_INPUT_DISCONNECT,
+		     NRF_GPIO_PIN_NOPULL, sel_drive, NRF_GPIO_PIN_NOSENSE);
+}
+
 static void gpio_take_pins(uint8_t code)
 {
 	// Set the level before enabling the outputs so they come up correct
 	gpio_write_code(code);
-	nrf_gpio_cfg_output(SW_PIN_SEL0);
-	nrf_gpio_cfg_output(SW_PIN_SEL1);
+	sel_pins_cfg();
 }
 
 // Call with sw_lock held. Gives Mod_Sel0/1 back to GPIO on the held load
@@ -783,6 +793,26 @@ static int cmd_dsbpair(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_drive(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc == 2) {
+		if (strcmp(argv[1], "std") == 0) {
+			sel_drive = NRF_GPIO_PIN_S0S1;
+		} else if (strcmp(argv[1], "high") == 0) {
+			sel_drive = NRF_GPIO_PIN_H0H1;
+		} else {
+			shell_error(sh, "usage: drive [std|high]");
+			return -EINVAL;
+		}
+		k_mutex_lock(&sw_lock, K_FOREVER);
+		sel_pins_cfg();	// PWM and GPIO both use these pin settings
+		k_mutex_unlock(&sw_lock);
+	}
+	shell_print(sh, "Mod_Sel0/1 drive: %s",
+		    sel_drive == NRF_GPIO_PIN_H0H1 ? "high (H0H1)" : "standard (S0S1)");
+	return 0;
+}
+
 static int cmd_pairtone(const struct shell *sh, size_t argc, char **argv)
 {
 	unsigned long hz;
@@ -868,6 +898,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sw_cmds,
 		      cmd_adv, 1, 1),
 	SHELL_CMD_ARG(period, NULL, "Show or set the gap between bursts: period [ms]",
 		      cmd_period, 1, 1),
+	SHELL_CMD_ARG(drive, NULL, "Select-line drive strength: drive [std|high]",
+		      cmd_drive, 1, 1),
 	SHELL_CMD_ARG(pairtone, NULL, "Square wave on the sw dsbpair pair: pairtone <hz>",
 		      cmd_pairtone, 2, 0),
 	SHELL_CMD_ARG(dsbpair, NULL, "Pick the DSB load pair: dsbpair <toggling line 0|1, 2 = both> <other line 0|1>",
