@@ -10,9 +10,12 @@ project(capstone)
 target_sources(app PRIVATE
     src/main.c
     src/qspi_pattern.c
+    src/spim_pattern.c
     src/hfxo.c
-    src/modulator.c
     src/ble_adv.c
+    src/modulator.c
+    src/rf_switch.c
+    src/switch_ctrl.c
 )
 
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
