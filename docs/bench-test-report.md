@@ -12,10 +12,10 @@ Findings so far:
 - **The tag PCB's switch path fails at 32 MHz QSPI clock;** 16 MHz and below are clean. Cause still unknown.
 - **The PWM WaveForm decoder plays any value shorter than 6 ticks twice,** capping rotation at 1.33 MHz. The Grouped decoder runs cleanly at fixed 4-tick periods.
 - **The PWM peripheral matches SPIM3** with the same double-sideband waveform.
-- **The 180° state (both select lines high) is faulty when switching:** every pattern that uses it loses 5–150× of its packets, it is clean when held still, and a resolder did not fix it.
+- **The 180° state (both select lines high) is faulty when switching:** every pattern that uses it loses 5–150× of its packets, it is clean when held still, and a resolder did not fix it. A scope check shows the select lines drive the state correctly, with ~20 ns edges, so the fault is on the RF side.
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: look at the transitions into and out of 180° with a scope, and check the SP4T truth table for the both-high state.
+Next step: the select lines are verified on a scope, so check the SP4T truth table for the both-high state and look at the RF port or a detector on transitions into and out of 180°.
 
 ## Test setup
 
@@ -252,7 +252,40 @@ It is not one select line: both lines work in the pairs without 180°. The 180°
 
 **Held still, 180° is clean.** With each load held (`sw phase`), the noise skirt 5–200 kHz from the carrier was −72 to −74 dBm in every state including harvest, and the only close-in spurs (±30 kHz, about −87 dBm) appeared in all states, so they come from the sig gen or analyzer.
 
-**Switching speed: inconclusive.** Square-wave tones per pair at 0.3–2.4 MHz (`sw pairtone`, back-to-back bursts at 97% duty, fixed sweeps) scattered 13–31 dB between single sweeps and up to 15 dB between repeats. No pair, including the 180° pairs, rolled off by more than about 10 dB, so a grossly slow 180° switch is unlikely. The fault is more likely in the shape of the transitions into or out of 180°, which needs a scope to see.
+**Switching speed: inconclusive.** Square-wave tones per pair at 0.3–2.4 MHz (`sw pairtone`, back-to-back bursts at 97% duty, fixed sweeps) scattered 13–31 dB between single sweeps and up to 15 dB between repeats. No pair, including the 180° pairs, rolled off by more than about 10 dB, so a grossly slow 180° switch is unlikely. The fault is more likely in the shape of the transitions into or out of 180°, not in the control lines, whose edges a scope showed to be clean (see [Scope check of the select lines](#scope-check-of-the-select-lines)).
+
+## Scope check of the select lines
+
+The PWM drives all four select-line states correctly, including 180° (both lines high), with clean ~20 ns edges. The 180° packet loss is therefore on the RF side of the SP4T, not in the firmware or the control lines.
+
+Setup: Hantek DSO2D15 over USB (USBTMC from WSL via pyvisa-py), two new ×10 probes compensated on the scope's 1 kHz 5 V reference (overshoot 16–18% before, 1.6% after; both channels 5.12 V). CH1 = Mod_Sel0 (P0.23), CH2 = Mod_Sel1 (P0.22), tag on the bench supply, debugger attached.
+
+**Edges while switching.** The toggling line in each pair, and both lines in four-load single-sideband:
+
+| Pattern | Toggling line | Rise (ns) | Fall (ns) | Overshoot |
+| --- | --- | --- | --- | --- |
+| 90° ↔ 180° | Mod_Sel1 | 21.6 | 20.4 | ~1% |
+| 270° ↔ 180° | Mod_Sel0 | 19.2 | 18.4 | ~1% |
+| Four-load SSB | both, 2.0 MHz, 50% duty, 3.40 V tops | — | — | — |
+
+**Held levels.** Each pair played as a 1 Hz tone (`sw dsbpair`, `sw pairtone 1`, `sw period 0`), so both lines sit still during each 379 µs burst and drop to idle between bursts. A correctly held-high line therefore averages about 2.35–2.40 V, not 3.3 V. GPIO holds (`sw phase`) are the controls.
+
+| Case | Mod_Sel0 avg (V) | Mod_Sel1 avg (V) | Result |
+| --- | --- | --- | --- |
+| GPIO hold 180° (control) | 3.28 | 3.25 | OK |
+| GPIO hold 0° (control) | −0.01 | −0.06 | OK |
+| PWM, Mod_Sel0 held high (90° ↔ 180° pair) | 2.40 | −0.06 | OK |
+| PWM, Mod_Sel1 held high (270° ↔ 180° pair) | −0.01 | 2.35 | OK in 2 of 3 runs |
+| PWM, Mod_Sel1 held high while Mod_Sel0 toggles at 1 MHz | 1.10 (50% of 2.36) | 2.36 | OK: the held line stays high while the other switches |
+| PWM, held-low pairs | −0.01 | −0.05 | OK |
+
+The first run of the Mod_Sel1 held-high case read 0 V; two reruns, one with that case first, read 2.35 V, so it is taken as a stale scope readout.
+
+**Scope pitfalls.** An earlier edge-triggered pair capture showed each held-high line at 0.12–0.16 V at the toggling edges (about 0.46–0.49 V average). The static check above disproves this, so it was a measurement artifact. Other quirks found on this scope:
+
+- `:WAVeform:DATA:ALL?` returns the same channel twice, so it cannot compare channels.
+- Requesting waveform data with no trigger, or killing a script mid-transfer, hangs the scope until a power cycle.
+- `:MEASure:CHANnel<n>:ITEM? <item>` works, but readouts can be stale; take several reads. RDELay and FDELay always return 0.
 
 ## Power measurements (PPK2)
 
@@ -279,7 +312,7 @@ Double-sideband works for demos and data collection; single-sideband is blocked 
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| 180° state corrupts switching | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air | Scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair; check the SP4T truth table for both controls high |
+| 180° state corrupts switching | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges | Scope the SP4T RF port (not the select lines, now verified) or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair; check the SP4T truth table for both controls high |
 | Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
