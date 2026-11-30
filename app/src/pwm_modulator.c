@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <stdbool.h>
 
-// For the SP4T codes and the 2.4 MHz +/- 250 kHz plan; no QSPI code is used
+// For the SP4T codes and the 2.4 MHz +/- 250 kHz plan
 #include "modulator.h"
 
 // The sequence returns to rotation state 0 at the end, so that must be idle
@@ -421,10 +421,11 @@ int pwm_modulator_build_grouped(const uint8_t *bits, size_t nbits,
 }
 
 /*
- * Double-sideband tick stream: the same single-line waveform as
- * modulator_build_dsb() on the SPIM3 branch. Mod_Sel0 is high for the
- * second half of every rotation cycle (0 <-> 90 deg loads), Mod_Sel1 stays
- * low. For comparing the PWM peripheral against SPIM3 with one waveform.
+ * Double-sideband tick streams: one select line (or both, for the diagonal
+ * pairs) toggles between two loads at the rotation rate, high for the second
+ * half of every rotation cycle. The 0 <-> 90 deg pair is the same waveform
+ * the SPIM3 tests sent (spim_dsb_test branch), so it doubles as the
+ * double-sideband fallback.
  */
 /*
  * Base code and toggling mask for a load pair. line 0/1: that select line

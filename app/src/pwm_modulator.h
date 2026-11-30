@@ -16,13 +16,20 @@
  *   period start   step k     (one line changes as the new period begins)
  *   compare        step k+1   (the other line changes mid-period)
  *
- * The decoder runs in WaveForm mode, so every value also sets that period's
- * length (COUNTERTOP). Periods are therefore whatever the rotation needs,
- * on a 62.5 ns grid (16 MHz).
+ * Two ways of packing that into PWM values:
  *
- * Fastest rotation: a period is at least 3 ticks, so two steps take at least
- * 187.5 ns and a full rotation 375 ns, i.e. 2.67 MHz. Bit 1 (2.65 MHz) just
- * fits.
+ *   Grouped (the transmit path, pwm_modulator_build_grouped() and the DSB
+ *   builders): fixed 4-tick (250 ns) periods, one half-word per select line.
+ *   The packing is lossless -- every tick of the 16 MHz code stream comes out
+ *   exactly -- because the same line never needs to change twice within 3
+ *   ticks.
+ *
+ *   WaveForm (pwm_modulator_build(), bench diagnostic only: "sw pwmmode
+ *   wave", "sw pwmtop"): every value also sets its own period length, so
+ *   periods are whatever the rotation needs (3+ ticks). On the nRF52840 the
+ *   WaveForm decoder cannot fetch its 8-byte values faster than every
+ *   6 ticks and plays shorter ones twice, which caps the rotation at
+ *   ~1.33 MHz, so it cannot send the packet.
  *
  * This file has no Zephyr dependencies so it can be compiled and tested on a
  * host as-is.
@@ -82,11 +89,10 @@ struct pwm_mod_period {
 };
 
 /**
- * Number of periods pwm_modulator_build() needs for @p nbits bits, usable
- * for sizing static buffers. At most 4 * 2.65 MHz * 1 us = 10.6 steps per
- * bit, two per period, so 6 periods per bit is safe; the 8 cover lead-in,
- * the return to 0 deg, lead-out and the final idle period. A full 376-bit
- * advertising packet actually uses ~2000 periods (16 KB).
+ * Number of WaveForm periods pwm_modulator_build() needs for @p nbits bits,
+ * usable for sizing static buffers. At most 4 * 2.65 MHz * 1 us = 10.6 steps
+ * per bit, two per period, so 6 periods per bit is safe; the 8 cover lead-in,
+ * the return to 0 deg, lead-out and the final idle period.
  */
 #define PWM_MOD_MAX_PERIODS(nbits) ((nbits) * 6U + 8U)
 
@@ -94,7 +100,8 @@ struct pwm_mod_period {
 size_t pwm_modulator_max_periods(size_t nbits);
 
 /**
- * Turn a bitstream into a PWM WaveForm sequence.
+ * Turn a bitstream into a PWM WaveForm sequence (bench diagnostic; see the
+ * top of this file for why it cannot send the packet).
  *
  * @p bits is read in BLE on-air order: bit 0 of bits[0] first, LSB first
  * within each byte. Phase runs continuously across bit boundaries.

@@ -21,12 +21,12 @@
 LOG_MODULE_REGISTER(switch_ctrl, LOG_LEVEL_INF);
 
 /*
- * Code bit 0 is Mod_Sel0 (PWM channel 0, P0.23 = QSPI IO3) and bit 1 is
- * Mod_Sel1 (PWM channel 1, P0.22 = IO2), matching pwm_pattern.c, so static
- * mode drives the SP4T exactly the way the PWM bursts do.
+ * Code bit 0 is Mod_Sel0 (P0.23) and bit 1 is Mod_Sel1 (P0.22), the same
+ * pins pwm_pattern.c hands to the PWM, so static mode drives the SP4T exactly
+ * the way the PWM bursts do.
  */
-#define SW_PIN_SEL0 PIN_QSPI_IO3
-#define SW_PIN_SEL1 PIN_QSPI_IO2
+#define SW_PIN_SEL0 PIN_MOD_SEL0
+#define SW_PIN_SEL1 PIN_MOD_SEL1
 
 BUILD_ASSERT((SW_PIN_SEL0 >> 5) == (SW_PIN_SEL1 >> 5),
 	     "Mod_Sel0/1 must share a GPIO port so both change in one write");

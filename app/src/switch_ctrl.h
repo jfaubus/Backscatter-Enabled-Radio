@@ -15,24 +15,47 @@
  *            (0 -> 90 -> 180 -> 270 -> 0) every burst period, with the SPDT
  *            held on the SP4T.
  *
- *   pattern  main() fires the loaded burst every few ms on PWM1, which
- *            owns Mod_Sel0/1 only while a burst plays (see switch_ctrl_burst()): either the scope test pattern
- *            or a real advertising packet. The SPDT goes to the SP4T for
- *            each burst and back to harvest in between, as it will in the
- *            real firmware.
+ *   pattern  main() fires the loaded burst every "sw period" ms on PWM1,
+ *            which owns Mod_Sel0/1 only while a burst plays (see
+ *            switch_ctrl_burst()): either the scope test pattern or a real
+ *            advertising packet. The SPDT goes to the SP4T for each burst and
+ *            back to harvest in between, as it will in the real firmware.
  *
  * Shell commands (type "sw" then Tab for help):
  *
+ *   Switch states
  *   sw harvest                SPDT to the rectifier
  *   sw phase <0|90|180|270>   SPDT to the SP4T and hold one load
  *   sw code <0-3>             same, with a raw Mod_Sel1:Mod_Sel0 code
  *   sw spdt <0|1>             drive CTRL_SPDT to a raw level (polarity check)
  *   sw cycle                  step through all four loads continuously
- *   sw test                   start the modulated test bursts
- *   sw adv [bpm]              start sending a heart-rate advertising packet
  *   sw status                 print the current state
  *
- * The tag starts in harvest at boot.
+ *   Sending
+ *   sw test                   start the modulated test bursts
+ *   sw adv [bpm]              start sending a heart-rate advertising packet
+ *   sw period [ms]            show or set the gap between bursts
+ *   sw pwmmode [grp|dsb|wave] how new patterns are built: Grouped SSB
+ *                             (default), Grouped DSB, or WaveForm (diagnostic)
+ *   sw preroll [0..64]        alternating bits before the packet (default 20)
+ *   sw postroll [0..16]       alternating bits after the packet (default 4)
+ *   sw idle [0..3|base]       code held between Grouped bursts (default
+ *                             base: each pattern's first code)
+ *
+ *   Switch-tree experiments
+ *   sw dsbpair <line> <other> which load pair the DSB build uses
+ *   sw pairtone <hz>          square wave on the "sw dsbpair" pair
+ *   sw leadin [us]            how long a DSB pair holds its first code
+ *   sw drive [std|high]       select-line drive strength
+ *
+ *   PWM diagnostics
+ *   sw pwmgrp <ticks> [n]     fixed-length period test, Grouped decoder
+ *   sw pwmtop <ticks> [n]     fixed-length period test, WaveForm decoder
+ *   sw pwmdiag                play one burst with PWM event times and a
+ *                             period count
+ *   sw burstus                time one burst of the loaded pattern
+ *
+ * main() starts sending the advertising packet at boot (BOOT_ADV in main.c).
  */
 
 #ifndef SWITCH_CTRL_H_

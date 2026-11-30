@@ -4,7 +4,7 @@
  * The antenna should only ever leave harvest for the duration of a burst:
  *
  *   rf_switch_modulate();
- *   qspi_pattern_burst(...);
+ *   pwm_pattern_send_grouped(...);
  *   rf_switch_harvest();
  *
  * A tag left on the modulator stops charging and never recovers.

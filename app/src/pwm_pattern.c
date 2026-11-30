@@ -17,17 +17,17 @@ LOG_MODULE_REGISTER(pwm_pattern, LOG_LEVEL_INF);
 #define PWM_REG NRF_PWM1
 
 /*
- * Mod_Sel0 (code bit 0) is wired to P0.23 (QSPI IO3) and Mod_Sel1 (bit 1) to
- * P0.22 (IO2). Swapping them reverses the Gray rotation and puts the packet
- * on the wrong sideband (carrier - 2.4 MHz).
+ * Mod_Sel0 (code bit 0) is wired to P0.23 and Mod_Sel1 (bit 1) to P0.22.
+ * Swapping them reverses the Gray rotation and puts the packet on the wrong
+ * sideband (carrier - 2.4 MHz).
  */
-#define PWM_PIN_SEL0 PIN_QSPI_IO3
-#define PWM_PIN_SEL1 PIN_QSPI_IO2
+#define PWM_PIN_SEL0 PIN_MOD_SEL0
+#define PWM_PIN_SEL1 PIN_MOD_SEL1
 
 // SEQ[0].CNT is 15 bits of half-words, four per period
 #define PWM_MAX_PERIODS (0x7FFFU / 4U)
 
-// A full packet takes ~380 us; anything past this means the PWM is stuck
+// The packet takes ~270 us; anything past this means the PWM is stuck
 #define PWM_STOP_TIMEOUT_US 10000U
 
 static const uint32_t pins_none[NRF_PWM_CHANNEL_COUNT] = {

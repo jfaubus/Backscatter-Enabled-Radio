@@ -1,78 +1,40 @@
 /*
- * nRF52840dk overlay for QSPI
- *
- *  QSPI is taken away from Zephyr and given to the application.
- *     Disabling the node removes both the nordic,qspi-nor flash driver and
- *     the mx25r64 child, so nrfx_qspi can own the peripheral outright. The
- *     pins are selected at runtime (see src/qspi_pattern.c) from the
- *     zephyr,user node below.
- *			on the dev kit these are the onboard MX25R6435F's pins, so each
- *			burst also reaches that flash unless it is cut off the bus
- *
- *     CONFIG_NRFX_QSPI only depends on the node *existing*, not on it being
- *     enabled, so disabling it here does not disable the nrfx driver.
+ * Overlay for the tag PCB (built with the nRF52840 DK board definition).
  */
 
 /*
- * RF switch pin map, read by src/board_pins.h. These are the wearable PCB's
- * dedicated QSPI pins; the DK is wired the same way.
+ * RF switch pin map, read by src/board_pins.h. PWM1 drives Mod_Sel0/1 during
+ * bursts (src/pwm_pattern.c) and GPIO holds them in between.
  *
- * QSPI needs CSN, IO0 and IO1 assigned even though nothing listens to them:
- * CSN and IO0 are driven during every burst, and IO1 is read during
- * activation (see qspi_idle_pulldown_apply()). They are unconnected on the
- * PCB.
- *
- *   P0.19   QSPI SCK   (QSPI_CLK, test point only)
- *   P0.17   QSPI CSN   (unconnected)
- *   P0.20   QSPI IO0   (unconnected)
- *   P0.21   QSPI IO1   (unconnected)
- *   P0.22   QSPI IO2 = Mod_Sel1 (MSB)
- *   P0.23   QSPI IO3 = Mod_Sel0 (LSB)
+ *   P0.23   Mod_Sel0   (SP4T select, code bit 0)
+ *   P0.22   Mod_Sel1   (SP4T select, code bit 1)
  *   P0.24   CTRL_SPDT  (high drive, set in rf_switch.c)
+ *
+ * P0.17 and P0.19-P0.21 are the other dedicated QSPI pins; on the PCB they are
+ * unconnected or test points only (P0.19 = QSPI_CLK).
  */
 / {
 	zephyr,user {
-		qspi-sck-gpios = <&gpio0 19 0>;
-		qspi-csn-gpios = <&gpio0 17 0>;
-		qspi-io0-gpios = <&gpio0 20 0>;
-		qspi-io1-gpios = <&gpio0 21 0>;
-		qspi-io2-gpios = <&gpio0 22 0>;
-		qspi-io3-gpios = <&gpio0 23 0>;
+		mod-sel0-gpios = <&gpio0 23 0>;
+		mod-sel1-gpios = <&gpio0 22 0>;
 		ctrl-spdt-gpios = <&gpio0 24 0>;
 	};
 };
 
-// disable this so I can drive the code directly through nrfx_qspi. sorry Zephyr...
+/*
+ * QSPI is not used, but the DK enables it with the onboard MX25R64 flash on
+ * P0.17-P0.23, which includes Mod_Sel0/1. Keep both off so enabling
+ * CONFIG_FLASH later cannot bring up a flash driver on the select lines. (A
+ * child node does not inherit its parent's disabled status, so the flash node
+ * is disabled separately.)
+ */
 &qspi {
 	status = "disabled";
 };
 
-
-// &spi20 {
-//     status = "okay";                                  /* Enable the SPI20 peripheral */
-//     pinctrl-0 = <&spi20_default>;                      /* Required: default pin config */
-//     pinctrl-names = "default";                         /* Only "default" needed if no sleep state */
-//     cs-gpios = <&gpio2 5 GPIO_ACTIVE_LOW>;              /* Chip-select via GPIO2 pin 5, active-low */
-
-//     sensor0: sensor@0 {
-//         compatible = "vnd,spi-device";                 /* Binds node to a Zephyr driver binding */
-//         reg = <0>;                                     /* Chip-select index 0 on this bus */
-//         spi-max-frequency = <4000000>;                  /* Cap SPI clock at 4 MHz for this device */
-//         label = "SENSOR0";                              /* Runtime name via device_get_binding() */
-//     };
-// };
-
-/*
- * A child node does not inherit its parent's disabled status, so the flash
- * node has to be turned off by hand. Without this,
- * CONFIG_DT_HAS_NORDIC_QSPI_NOR_ENABLED stays set and simply enabling
- * CONFIG_FLASH later would silently instantiate a driver that fights us for
- * the peripheral
- */
 &mx25r64 {
 	status = "disabled";
 };
-
 
 // use the nRF52840's internal 32 kHz RC oscillator instead of the external 32.768 kHz crystal
 // on newer Zephyr this is set in devicetree, not with CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC

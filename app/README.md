@@ -1,108 +1,81 @@
-# Capstone: QSPI pattern generator (nRF52840 DK)
+# Capstone: backscatter BLE tag (nRF52840)
 
-## QSPI as a maximum-speed digital output
+The tag reflects a CW carrier (2423.6 MHz) and switches between four reflect
+loads (0, 90, 180, 270°) through an SP4T. Rotating through the loads shifts the
+reflection by the rotation rate; rotating at 2.4 MHz ± 250 kHz turns it into a
+BLE advertising packet on channel 38 (2426 MHz). An SPDT routes the antenna to
+the rectifier (harvest) except while a packet is being sent.
 
-The nRF52840's QSPI block is clocked from HFCLK128M and can drive SCK at
-**32 MHz** — faster than SPIM (8 MHz), faster than PWM, and faster than the
-CPU can reach writing `OUTSET`/`OUTCLR`. In quad mode it shifts four bits per
-SCK clock across IO0..IO3, so a RAM buffer becomes an arbitrary 4-bit-wide
-waveform at 32 Mbit/s per line (128 Mbit/s aggregate).
-
-The peripheral is taken away from Zephyr entirely: `&qspi` and `&mx25r64` are
-disabled in the overlay so `nrfx_qspi` owns it, and the signals are PSEL'd onto
-the Arduino header rather than the onboard MX25R6435F.
-
-That matters because QSPI is a *flash controller*, not a generic bus: `writeoc`
-is a literal JEDEC opcode, the peripheral auto-inserts `WREN`, and it polls the
-memory's WIP bit after every operation. Left on the stock pins, each burst is a
-real quad page program into the MX25R64 — it wears the part, it stalls for the
-program time before the next burst can start, and page-wrap plus
-can-only-clear-bits means the chip doesn't even end up holding what you sent.
-The raw-opcode paths (`nrfx_qspi_cinstr_xfer()`, long-frame mode) are sharper
-still, since there you choose the command byte and `0xC7` is a chip erase.
-Header pins have none of that, and can be probed.
+PWM1 generates the switch pattern: EasyDMA streams the whole packet with no
+gaps, on both select lines, so all four loads are used (single sideband).
+Results and the history behind this design (why not QSPI, SPIM3 or the PWM
+WaveForm decoder) are in `docs/bench-test-report.md`.
 
 ## Pin map
 
-| Arduino | Port  | Signal          | Block  |
-|---------|-------|-----------------|--------|
-| D2      | P1.03 | QSPI SCK        | QSPI   |
-| D3      | P1.04 | QSPI CSN        | QSPI   |
-| D4      | P1.05 | QSPI IO0        | QSPI   |
-| D5      | P1.06 | QSPI IO1        | QSPI   |
-| D6      | P1.07 | QSPI IO2        | QSPI   |
-| D7      | P1.08 | QSPI IO3        | QSPI   |
+| Port  | Signal    | Driven by |
+|-------|-----------|-----------|
+| P0.23 | Mod_Sel0 (SP4T select, code bit 0) | PWM1 channel 0 during bursts, GPIO between |
+| P0.22 | Mod_Sel1 (SP4T select, code bit 1) | PWM1 channel 2 during bursts, GPIO between |
+| P0.24 | CTRL_SPDT (rectifier / SP4T)       | GPIO, high drive |
 
-Nothing else in the board devicetree claims any of these.
+The pins are set in `boards/nrf52840dk_nrf52840.overlay` (`zephyr,user`).
+The firmware is built with the nRF52840 DK board definition but runs on the
+tag PCB; the DK is only the J-Link debugger.
+
+SP4T codes (Mod_Sel1:Mod_Sel0) go round the loads in Gray order, so every step
+changes one line: 0° = 00, 90° = 01, 180° = 11, 270° = 10.
 
 ## Build and flash
 
 ```sh
 cd ~/zephyrproject/Backscatter-Enabled-Radio/app
-west build -b nrf52840dk/nrf52840 -p always -d build .
-west flash -d build
+west build -b nrf52840dk/nrf52840 -p always
+west flash
 ```
 
-Console is UART0 over the DK's J-Link CDC at 115200 8N1.
+The shell and logs are on SEGGER RTT (`JLinkRTTClient`), not UART. The tag
+boots straight into sending the heart-rate packet (72 bpm, 1 ms gap between
+bursts).
+Type `sw` and Tab for the commands; `src/switch_ctrl.h` lists them all.
 
-## What you should see
+## How a packet is sent
 
-**P1.03 / P1.05..P1.08** — a burst every 10 ms. Each `qspi_pattern_square()`
-call puts *two* CSN frames on the wire, because the QSPI peripheral
-automatically prepends a `WREN` (0x06) before every page program. The second
-frame is the interesting one:
+1. `ble_adv.c` builds the ADV_NONCONN_IND packet (whitening, CRC).
+2. `pwm_modulator.c` turns the bits into a switch code for every 16 MHz tick
+   (62.5 ns): a phase accumulator rotates at 2.65 MHz for a 1 and 2.15 MHz for
+   a 0, and each tick picks the nearest load. A 20 µs pre-roll before the
+   packet and a 4-bit post-roll after it give the switch time to settle.
+3. The tick stream is packed into Grouped-decoder PWM values: fixed 4-tick
+   (250 ns) periods, one half-word per select line, each line changing at the
+   period start and/or once at its compare value. The packing is lossless.
+4. `pwm_pattern.c` plays the buffer once on PWM1 (~270 µs), with the SPDT on
+   the SP4T only for the burst, then hands the pins back to GPIO on the idle
+   code.
 
-```
-CSN  ‾‾|________________________________|‾‾
-SCK    |‾|_|‾|_ ... 32 MHz ... _|‾|_|‾|_|
-IO0..3  <- 0x38 opcode (8 clk, IO0 only)
-        <- 24-bit address (6 clk, quad)
-        <- 512 payload nibbles (0xF0 fill)
-```
+## Source files
 
-With a `0xF0` fill every IO line goes high for one clock and low for the next,
-so all four carry a **16 MHz square wave** (SCK/2) for the 16 µs of the burst.
+| File | What it does |
+|------|--------------|
+| `main.c` | Boot settings and the burst loop |
+| `switch_ctrl.c/.h` | Switch states, burst control and the `sw` shell commands |
+| `pwm_modulator.c/.h` | Bits → PWM sequence (no Zephyr dependencies; host-testable) |
+| `pwm_pattern.c/.h` | Plays a sequence on PWM1, plus timing diagnostics |
+| `modulator.h` | Frequency plan and SP4T codes |
+| `ble_adv.c/.h` | Advertising packet builder |
+| `rf_switch.c/.h` | SPDT control |
+| `hfxo.c/.h` | Keeps HFCLK on the 32 MHz crystal so the PWM timing is accurate |
+| `board_pins.h` | Pin macros from the overlay |
 
-## Knobs
+## Notes
 
-| Where | What |
-|-------|------|
-| `main.c: QSPI_BURST_BYTES` | burst length, up to `QSPI_PATTERN_MAX_BURST` (1024) |
-| `qspi_pattern_init(NRF_QSPI_FREQ_DIVn)` | SCK = 32 MHz / (n+1) |
-| `qspi_pattern_burst(buf, len)` | emit an arbitrary pattern instead of the square wave |
-
-Useful fill bytes in quad mode (high nibble first, each nibble drives
-IO3..IO0 for one clock):
-
-- `0xF0` — all four lines toggle together at SCK/2
-- `0x5A` — IO0/IO2 and IO1/IO3 in antiphase
-- `0xFF` — all lines held high for the whole payload
-- a `0x00,0x11,0x22,...` ramp — a slow counter visible on a logic analyser
-
-## Notes and caveats
-
-- **Hardware status.** `nrfx_qspi_activate()` confirmed returning 0 with no
-  memory on the bus, so the bring-up path works. Scoped at DIV8 (2 MHz on the
-  data lines) and DIV1 (16 MHz on the data lines, read with cursors -- the
-  scope's auto-measure aliases to 8 MHz when zoomed out). Nibble order and
-  signal quality at 32 MHz are still open.
-
-- **HFXO is not automatic.** On reset HFCLK runs from HFINT, an internal RC
-  oscillator good to only a few percent, and nothing in this application
-  starts the crystal on its own (Zephyr's clock is LFCLK/RTC-based and
-  `CONFIG_UART_NRFX_UARTE_HFXO_ON_ACTIVE` is unset). This was found the hard
-  way: a 1 MHz timer-driven output measured 970 kHz -- exactly the RC error.
-  `qspi_pattern_init()` calls `hfxo_request()` (`src/hfxo.c`). Any future
-  module whose output frequency matters must call it too.
-- **IO1 pull-down.** `TASKS_ACTIVATE` makes the peripheral read the memory's
-  status register and wait for the WIP bit to clear. With no memory on the bus
-  a floating IO1 can read WIP=1 forever, so `qspi_pattern_init()` applies a
-  pull-down to P1.06 after `nrfx_qspi_init()` (which resets `PIN_CNF` to
-  `NOPULL`). In practice activation succeeds on a bare header with no jumper.
-  It is still unknown whether the software pull-down is load-bearing or
-  whether ACTIVATE simply does not poll on this part -- to find out, comment
-  out the `qspi_idle_pulldown_apply()` call and see if activation still
-  returns 0. If it ever does return `-ETIMEDOUT`, strap P1.06 to GND.
-- **Nibble order.** MSB-nibble-first is the standard SPI convention and is what
-  the fill-byte table above assumes; worth confirming on the analyser before
-  relying on it for a specific pattern.
+- **HFXO is not automatic.** On reset HFCLK runs from an internal RC oscillator
+  good to only a few percent; `pwm_pattern_init()` requests the crystal
+  through `hfxo_request()`. The request goes through the clock on/off service
+  because the RC LFCLK's calibration also takes HFCLK.
+- **The WaveForm decoder is a diagnostic only** (`sw pwmmode wave`,
+  `sw pwmtop`). It plays any period shorter than 6 ticks twice, which caps the
+  rotation at about 1.33 MHz.
+- **Still provisional:** the CTRL_SPDT polarity (`SPDT_HARVEST_LEVEL` in
+  `board_pins.h`). The 0 1 3 2 code order is confirmed by measurement.
+- **The RTT input buffer holds 16 bytes,** so type long commands slowly.

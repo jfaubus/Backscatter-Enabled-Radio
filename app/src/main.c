@@ -2,14 +2,13 @@
  * Capstone framework: nRF52840 DK
  *
  * PWM1 drives the SP4T (Mod_Sel0/1) from an EasyDMA sequence built by
- * pwm_modulator.c, two switch steps per PWM period at 16 MHz. (QSPI was
- * dropped because it splits every write into 256/512-byte flash pages.)
- * The SPDT keeps the antenna on the rectifier except for the duration of
- * each burst.
+ * pwm_modulator.c: Grouped decoder, fixed 4-tick (250 ns) periods at 16 MHz,
+ * up to two switch steps per period. The SPDT keeps the antenna on the
+ * rectifier except for the duration of each burst.
  *
- * Boots in harvest. Use the shell ("sw" + Tab) to hold
- * a reflect load, run the scope test pattern, or send a real advertising
- * packet; see switch_ctrl.h.
+ * Boots straight into sending the heart-rate advertising packet (BOOT_ADV).
+ * Use the shell ("sw" + Tab) to hold a reflect load, run the scope test
+ * pattern, or change how the packet is built and sent; see switch_ctrl.h.
  */
 
 #include <zephyr/kernel.h>
@@ -19,13 +18,7 @@
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
-/* 10 ms between bursts keeps the scope easy to trigger, and is an ordinary
- * advertising interval for a phone to pick up.
- */
-/*
- * Gap between bursts at boot. 1 ms matches the SPIM3 double-sideband tests
- * (~1.3 ms per packet); "sw period" changes it at runtime.
- */
+// Gap between bursts at boot; "sw period" changes it at runtime
 #define BOOT_PERIOD_MS 1U
 
 /*

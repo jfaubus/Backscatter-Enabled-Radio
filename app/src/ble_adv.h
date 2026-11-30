@@ -54,7 +54,8 @@
  * @param out          Output buffer.
  * @param out_size     Size of @p out; BLE_ADV_PACKET_MAX always suffices.
  *
- * @return Packet length in bytes (multiply by 8 for modulator_build()), or
+ * @return Packet length in bytes (multiply by 8 for the bit count the
+ *         pwm_modulator.c builders take), or
  *         -EINVAL for a bad channel, oversized AdvData or a short buffer.
  */
 int ble_adv_build(const uint8_t adv_addr[BLE_ADDR_LEN],
