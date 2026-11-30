@@ -59,6 +59,9 @@
 /** Longest post-roll "sw postroll" allows, in bits (1 us each). */
 #define PWM_MOD_POSTROLL_MAX_BITS 16U
 
+/** Post-roll at boot, in bits: keeps the last bit clear of the return to 0 deg. */
+#define PWM_MOD_POSTROLL_DEFAULT_BITS 4U
+
 /*
  * Bit 15 of each channel value: set means the channel is high from the start
  * of the period until the counter reaches the compare value, then low.

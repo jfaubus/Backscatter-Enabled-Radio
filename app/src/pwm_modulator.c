@@ -209,7 +209,7 @@ unsigned int pwm_modulator_preroll(void)
 	return preroll_bits;
 }
 
-static unsigned int postroll_bits;
+static unsigned int postroll_bits = PWM_MOD_POSTROLL_DEFAULT_BITS;
 static size_t stream_nbits;	// packet bits of the build in progress
 
 int pwm_modulator_set_postroll(unsigned int nbits)
