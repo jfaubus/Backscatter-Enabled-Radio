@@ -53,6 +53,9 @@
 /** Longest pre-roll "sw preroll" allows, in bits (1 us each). */
 #define PWM_MOD_PREROLL_MAX_BITS 64U
 
+/** Pre-roll at boot, in bits: 20 us lets the switch tree settle before the preamble. */
+#define PWM_MOD_PREROLL_DEFAULT_BITS 20U
+
 /*
  * Bit 15 of each channel value: set means the channel is high from the start
  * of the period until the counter reaches the compare value, then low.
@@ -187,7 +190,8 @@ uint32_t pwm_modulator_dsb_lead_in(void);
 /**
  * Pre-roll: @p nbits alternating bits sent before the packet's first bit,
  * continuing the preamble's 0/1 alternation into it, so the switch is already
- * rotating when the preamble starts. 0 (default) .. PWM_MOD_PREROLL_MAX_BITS.
+ * rotating when the preamble starts. 0 .. PWM_MOD_PREROLL_MAX_BITS, default
+ * PWM_MOD_PREROLL_DEFAULT_BITS.
  * Applies to the Grouped SSB and DSB-pair builders.
  */
 int pwm_modulator_set_preroll(unsigned int nbits);

@@ -192,7 +192,8 @@ int pwm_modulator_build(const uint8_t *bits, size_t nbits,
  * the period (its compare) plus optionally at the period start (its start
  * level). The tick stream is the same one pwm_modulator_build() uses.
  */
-static unsigned int preroll_bits;
+// Default 20 us: covers the switch tree's 5-20 us settling for four-load SSB
+static unsigned int preroll_bits = PWM_MOD_PREROLL_DEFAULT_BITS;
 
 int pwm_modulator_set_preroll(unsigned int nbits)
 {
