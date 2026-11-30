@@ -15,7 +15,7 @@ Findings so far:
 - **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets. A pre-roll of 8–20 µs before the packet fixes four-load SSB (12 → about 1,000 packets).
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: make a 20 µs pre-roll the default, then build the raw-bit receiver and repeat the power measurements.
+Next step: build the raw-bit receiver and repeat the power measurements; single-sideband with a 20 µs pre-roll is now the boot default and confirmed on the sniffer.
 
 ## Test setup
 
@@ -419,6 +419,15 @@ Single-sideband now decodes as well as the double-sideband pairs, and the pre-ro
 
 So both remaining failures had the same cause as the adjacent pairs: within the first microseconds of the packet the switch tree entered states it had not held for about 1 ms, and each needs 5–20 µs to settle. The diagonal, which flips both lines together on every transition, needs the longest. A 20 µs pre-roll covers single-sideband with margin and costs about 5% more switching per burst.
 
+**Confirmed as the boot default.** A 20 µs pre-roll is now the firmware default (commit `a28bebc` on `pwm_ssb_test`). After flashing, the tag was left exactly as it booted (four-load SSB, 72 bpm payload, 1 ms period, idle = first code), with no commands sent beyond reading its settings:
+
+| Run | Packets in 40 s | Bad CRC | RSSI (dBm) | +2.4 / −2.4 MHz (dBm) | Image suppression |
+| --- | --- | --- | --- | --- | --- |
+| V1 | 806 | 3.7% | −38.9 | −53.0 / −65.6 | 12.6 dB |
+| V2 | 853 | 3.5% | −38.7 | −52.5 / −65.4 | 12.9 dB |
+
+Every good packet carried the boot payload, and RESETREAS stayed clear after both runs. Single-sideband now works from power-up at about 70× its rate without the pre-roll, with the strongest RSSI of any pattern.
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -444,8 +453,8 @@ Double-sideband works for demos and data collection; single-sideband now works t
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| Switch tree settles slowly after a state change | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift; idling on each pair's first code (sw idle base, now the default) fixes the non-00 pairs; a pre-roll of 8–20 µs fixes four-load SSB and 20–64 µs fixes the 0°↔180° diagonal | Make a 20 µs pre-roll the default; find the settling mechanism (HMC190B datasheet); if needed, scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
-| Single-sideband over the air | Works: about 1,000 packets per 40 s with an 8–20 µs pre-roll, 2–4% bad CRC, 13–16 dB image suppression | Make the pre-roll the default; measure image suppression conducted |
+| Switch tree settles slowly after a state change | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift; idling on each pair's first code (sw idle base, now the default) fixes the non-00 pairs; a pre-roll of 8–20 µs fixes four-load SSB and 20–64 µs fixes the 0°↔180° diagonal | Find the settling mechanism (HMC190B datasheet); if needed, scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
+| Single-sideband over the air | Works: about 1,000 packets per 40 s with an 8–20 µs pre-roll, 2–4% bad CRC, 13–16 dB image suppression | Boot default since a28bebc, confirmed on the sniffer (806–853 packets per 40 s); measure image suppression conducted |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
 | PPK2 power figures | 1.43 mA average, but a second supply was probably present and the debugger could not connect | Repeat with the PPK2 as the only supply and the debugger disconnected |
@@ -456,7 +465,7 @@ Double-sideband works for demos and data collection; single-sideband now works t
 
 ## Appendix: commands, branches and commits
 
-The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the local branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM single-sideband at 72 bpm with a 1 ms period.
+The SPIM3 work is on `load_cycle_rotation` and `spim_dsb_test` (both on GitHub); the PWM work is on the branch `pwm_ssb_test`, built on Julia's `testing_pwm_arch`, which is unchanged. The board currently runs `pwm_ssb_test`, booting into PWM four-load single-sideband at 72 bpm with a 20 µs pre-roll and idle on each pattern's first code (commit a28bebc), with a 1 ms period.
 
 | Shell command | Branch | Purpose |
 | --- | --- | --- |
