@@ -4,7 +4,7 @@
 
 ## Summary
 
-The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the SP4T only switches cleanly when one select line stays low.
+The tag's BLE advertising packet decodes over the air with double-sideband switching on either SPIM3 or PWM (about 3–8% bad CRC). Four-load single-sideband over the PWM Grouped decoder is electrically correct and gives 14–17 dB image suppression, but it loses most packets because the switch tree settles slowly after a state change; idling on each pattern's first code fixes the double-sideband pairs.
 
 Findings so far:
 
@@ -12,10 +12,10 @@ Findings so far:
 - **The tag PCB's switch path fails at 32 MHz QSPI clock;** 16 MHz and below are clean. Cause still unknown.
 - **The PWM WaveForm decoder plays any value shorter than 6 ticks twice,** capping rotation at 1.33 MHz. The Grouped decoder runs cleanly at fixed 4-tick periods.
 - **The PWM peripheral matches SPIM3** with the same double-sideband waveform.
-- **Only patterns that keep one select line low decode well:** 0°↔90° and 0°↔270° give 1,000–1,400 packets, while every pair with a line held high, both diagonal pairs and four-load SSB lose 8–150×. The select lines are clean on a scope, so the fault is in the switch or its supply, not the 180° load.
+- **The switch tree settles slowly after a state change:** a pair fails whenever the select lines idle on a different code from its first code, because the switch then changes state 1 µs before the packet. Idling on the pair's first code (now the default) lifts 90°↔180°, 270°↔180° and 90°↔270° from 15–116 to 1,300–1,700 packets.
 - **Power:** about 1.43 mA (4.7 mW at 3.3 V) at a 1 ms packet period, measured with a PPK2 under conditions that need repeating.
 
-Next step: measure each held code's reflection through the switch tree with a VNA, check the HMC190B's behaviour with equal control inputs, and look at the switching on a sub-microsecond time scale; drive strength, spectrum, burst envelope and slow phase show no fault.
+Next step: the switch tree settles in 5–20 µs, so add a pre-roll of 20 µs or more to four-load single-sideband and retest it and the 0°↔180° diagonal, which are still bad.
 
 ## Test setup
 
@@ -353,6 +353,48 @@ A BLE receiver tolerates drift a hundred times larger, so this drift does not ex
 
 Next: measure each held code's reflection at 2.4236 GHz through the switch tree with a VNA, and look at the switching on a sub-microsecond time scale.
 
+## Idle code between bursts
+
+The pairs fail because the switch tree changes state just before the packet, not because of any load. Whenever the select lines idle on a different code from the pair's first code, the pair fails; idling on the pair's own first code lifts every former bad pair to full rate.
+
+Between bursts the SPDT routes the antenna to the rectifier and the GPIO holds the select lines on an idle code, which the PWM pattern also pads with and ends on. Until now that code was always 00. Each burst then connects the antenna (5 µs settle), plays a 1 µs lead-in on the pair's first code, and starts the packet. For pairs whose first code is not 00, the switch tree changed state only 1 µs before the preamble. `sw idle 0..3` sets a fixed idle code and `sw idle base` uses each pattern's first code (commit `391b6fa` on `pwm_ssb_test`). Over the air, PWM Grouped DSB, 1 ms period, carrier −47 to −51 dBm throughout:
+
+| Pair | First code | Idle 00 (start / end of session) | Idle = first code | Idle 11 |
+| --- | --- | --- | --- | --- |
+| 0° ↔ 90° | 00 | 976 / 866 | 1,078 (8.1% bad CRC) | 0 |
+| 0° ↔ 270° | 00 | about 1,400 (earlier) | — | 0 |
+| 90° ↔ 180° | 01 | 103 / 116 | 1,507 (2.2%) | 7 |
+| 270° ↔ 180° | 10 | 15 | 1,676 (2.4%) | 8 |
+| Diagonal 90° ↔ 270° | 01 | 102 | 1,315 (4.3%) | — |
+
+Idle 11 confirms it from the other side: it breaks the two pairs that were good, down to 0 packets. So the switch tree takes far longer than 1 µs to settle after a change from a state it has held for about 1 ms, which corrupts the preamble and explains why the bad pairs failed mostly by not being detected. The slow phase drift in the bad pairs is likely the tail of the same settling. One possible mechanism is the HMC190B's DC-blocked RF ports recharging after a state change; this is unconfirmed until its datasheet is checked.
+
+The earlier rule that patterns with a select line held high fail was a coincidence: those were exactly the pairs whose first code was not 00. `sw idle base` is now the default.
+
+## Lead-in sweep: settling time
+
+The switch tree settles in 5–20 µs. With the idle code forced to 00, 90° ↔ 180° fails at 1 and 5 µs of lead-in and recovers fully from 20 µs.
+
+`sw leadin <us>` sets how long a DSB pair holds its first code before the first bit (1–400 µs; commit `0303f9d` on `pwm_ssb_test`, which also makes `sw idle base` the default). Same over-the-air setup, carrier −49 to −53 dBm:
+
+| Run | Pair, idle code | Lead-in (µs) | Packets | Bad CRC |
+| --- | --- | --- | --- | --- |
+| L1 | 90° ↔ 180°, idle 00 | 1 | 89 | 3.4% |
+| L2 | same | 5 | 87 | 3.4% |
+| L3 | same | 20 | 1,182 | 4.0% |
+| L4 | same | 50 | 1,166 | 3.6% |
+| L5 | same | 100 | 1,281 | 2.8% |
+| L6 | same | 200 | 1,554 | 2.4% |
+| L7 | same | 400 | 1,388 | 1.9% |
+| L8 (repeat of L1) | same | 1 | 103 | 1.9% |
+| K1 (control) | 90° ↔ 180°, idle = first code | 1 | 1,179 | 4.2% |
+| K2 | Diagonal 0° ↔ 180°, idle = first code | 1 | 38 | 13.2% |
+| K3 | Four-load SSB, idle = first code | (fixed 1) | 23 | 26.1% |
+
+At 20 µs and beyond the pair matches the idle-matched control, so a 20 µs lead-in is an alternative fix that also covers a change of idle code. The ±2.4 MHz band powers drop as the lead-in grows only because more of each burst is unmodulated.
+
+Two patterns are still bad with no change of state before the burst: the 0° ↔ 180° diagonal (38 packets, as before) and four-load SSB (23). Both start on 00, the idle code, so settling from the idle state does not explain them. Four-load SSB moves into states it has not held for about 1 ms within the first microseconds of the packet, so a pre-roll (rotating for 20 µs or more before the preamble) is the next test for it.
+
 ## Power measurements (PPK2)
 
 Running four-load single-sideband at a 1 ms period, the tag drew about 1.43 mA (4.7 mW at 3.3 V), but these numbers may be incomplete because a second supply was probably also feeding the board.
@@ -374,11 +416,11 @@ The burst current fits the CPU busy-waiting at 64 MHz in `pwm_pattern_send()`, a
 
 ## Open issues and next steps
 
-Double-sideband works for demos and data collection; single-sideband is blocked until the switch handles a select line held high.
+Double-sideband works for demos and data collection; single-sideband is blocked by the switch tree's slow settling after a state change.
 
 | Issue | Status | Suggested next step |
 | --- | --- | --- |
-| Switching with a select line held high corrupts packets | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift | Measure each held code's reflection with a VNA; check the HMC190B with equal control inputs; then scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
+| Switch tree settles slowly after a state change | Pairs using it lose 5–150× of packets; clean when held; resolder did not fix it; switching-speed test inconclusive over the air; scope confirms the select lines drive 180° correctly with ~20 ns edges; diagonal pairs 0°↔180° (38 packets) and 90°↔270° (~120) are also bad, so it is not the 180° load; drive strength, spectrum, envelope and slow phase show no fault beyond a 2× slow phase drift; idling on each pair's first code (sw idle base, now the default) fixes the non-00 pairs | Settling is 5–20 µs (sw leadin sweep); add a pre-roll of 20 µs or more to four-load SSB and retest it and the 0°↔180° diagonal; if needed, scope the SP4T RF port or a detector on transitions into 180° (`sw dsbpair 1 1`, `sw pairtone 300000`) vs a good pair |
 | Single-sideband over the air | PWM Grouped path works electrically (14–17 dB image suppression) but inherits the 180° fault | Retest once 180° is fixed; the SPIM3 + 74LVC74 counter remains an alternative |
 | Residual 3–8% bad CRC on double-sideband | Not signal strength, not timing resolution | Repeat at a quiet time or in a shielded box |
 | 32 MHz QSPI failure on the tag PCB | Unexplained; no longer blocking since QSPI is not used for packets | Scope if 32 MHz is ever needed |
