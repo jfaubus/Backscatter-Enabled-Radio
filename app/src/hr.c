@@ -7,6 +7,7 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/shell/shell.h>
 
 LOG_MODULE_REGISTER(hr, LOG_LEVEL_INF);
 
@@ -36,8 +37,14 @@ static const struct device *const sensor = DEVICE_DT_GET(DT_NODELABEL(max30101))
 static const struct gpio_dt_spec sensor_en =
 	GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), sensor_en_gpios);
 
+// Longest "hr raw" run: 10 s
+#define HR_RAW_MAX (HR_FS_HZ * 10)
+
 static int32_t samples[HR_NSAMPLES];
 static int32_t pulse[HR_NSAMPLES];
+
+// The shell and tx mode's main loop both use the sensor and the buffers
+static K_MUTEX_DEFINE(hr_lock);
 
 int hr_init(void)
 {
@@ -74,7 +81,7 @@ static int32_t mean(const int32_t *x, int from, int to)
 static int collect(void)
 {
 	struct k_timer tick;
-	struct sensor_value red;
+	struct sensor_value ir;
 	int err = 0;
 
 	k_timer_init(&tick, NULL, NULL);
@@ -85,14 +92,14 @@ static int collect(void)
 
 		err = sensor_sample_fetch(sensor);
 		if (err == 0) {
-			err = sensor_channel_get(sensor, SENSOR_CHAN_RED, &red);
+			err = sensor_channel_get(sensor, SENSOR_CHAN_IR, &ir);
 		}
 		if (err != 0) {
 			break;
 		}
 
 		if (i >= 0) {
-			samples[i] = red.val1;
+			samples[i] = ir.val1;
 		}
 	}
 
@@ -101,7 +108,7 @@ static int collect(void)
 	return err;
 }
 
-int hr_measure(void)
+static int measure_locked(void)
 {
 	int first = -1;
 	int last = -1;
@@ -165,3 +172,99 @@ int hr_measure(void)
 
 	return bpm;
 }
+
+int hr_measure(void)
+{
+	int ret;
+
+	k_mutex_lock(&hr_lock, K_FOREVER);
+	ret = measure_locked();
+	k_mutex_unlock(&hr_lock);
+
+	return ret;
+}
+
+/* ---- shell -------------------------------------------------------------- */
+
+static int cmd_measure(const struct shell *sh, size_t argc, char **argv)
+{
+	int bpm;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	shell_print(sh, "measuring for %d s, keep still...", HR_WINDOW_S + 1);
+
+	// The DC / amplitude / beats line comes out of the log
+	bpm = hr_measure();
+	if (bpm == -ENODATA) {
+		shell_print(sh, "no heart rate: fewer than 3 beats (no finger, or too noisy)");
+	} else if (bpm == -ERANGE) {
+		shell_print(sh, "no heart rate: result outside %d..%d bpm",
+			    HR_MIN_BPM, HR_MAX_BPM);
+	} else if (bpm < 0) {
+		shell_error(sh, "sensor error %d", bpm);
+	} else {
+		shell_print(sh, "heart rate %d bpm", bpm);
+	}
+
+	return 0;
+}
+
+static int cmd_raw(const struct shell *sh, size_t argc, char **argv)
+{
+	struct k_timer tick;
+	struct sensor_value ir;
+	int n = HR_FS_HZ;
+	int err = 0;
+
+	if (argc > 1) {
+		n = (int)shell_strtol(argv[1], 10, &err);
+		if (err != 0 || n < 1 || n > HR_RAW_MAX) {
+			shell_error(sh, "count must be 1..%d", HR_RAW_MAX);
+			return -EINVAL;
+		}
+	}
+
+	if (!device_is_ready(sensor)) {
+		shell_error(sh, "MAX30101 not ready");
+		return -ENODEV;
+	}
+
+	k_mutex_lock(&hr_lock, K_FOREVER);
+
+	k_timer_init(&tick, NULL, NULL);
+	k_timer_start(&tick, K_MSEC(1000 / HR_FS_HZ), K_MSEC(1000 / HR_FS_HZ));
+
+	// One "<sample index>,<ir>" line per sample, easy to paste into a plot
+	shell_print(sh, "n,ir");
+	for (int i = 0; i < n; i++) {
+		k_timer_status_sync(&tick);
+
+		err = sensor_sample_fetch(sensor);
+		if (err == 0) {
+			err = sensor_channel_get(sensor, SENSOR_CHAN_IR, &ir);
+		}
+		if (err != 0) {
+			shell_error(sh, "sensor read failed (%d)", err);
+			break;
+		}
+
+		shell_print(sh, "%d,%d", i, ir.val1);
+	}
+
+	k_timer_stop(&tick);
+	k_mutex_unlock(&hr_lock);
+
+	return err;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(hr_cmds,
+	SHELL_CMD_ARG(measure, NULL, "Measure the heart rate once (~7 s)",
+		      cmd_measure, 1, 0),
+	SHELL_CMD_ARG(raw, NULL, "[count] Print raw IR samples at 50/s (default 50, max 500)",
+		      cmd_raw, 1, 1),
+	SHELL_SUBCMD_SET_END
+);
+
+SHELL_CMD_REGISTER(hr, &hr_cmds, "Heart-rate sensor (MAX30101)", NULL);

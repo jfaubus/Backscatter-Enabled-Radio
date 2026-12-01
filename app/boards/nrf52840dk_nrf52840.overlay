@@ -79,8 +79,10 @@
 	pinctrl-1 = <&i2c0_sensor_sleep>;
 
 	/*
-	 * Heart-rate mode: red LED only, 50 samples/s. The LED current is
-	 * ~6 mA (0x1F) rather than the driver's 51 mA default, which would
+	 * IR LED only, 50 samples/s: the board can only power the IR LED, so
+	 * red and green are off. The chip's "heart-rate" mode is red-only, so
+	 * this is multi-LED mode with IR in the one slot. The IR current is
+	 * ~6 mA (0x1F) rather than the driver's 50 mA default, which would
 	 * both saturate the photodiode and drain the harvested supply.
 	 *
 	 * Deferred init: the sensor is unpowered until src/hr.c drives
@@ -90,9 +92,10 @@
 		compatible = "maxim,max30101";
 		reg = <0x57>;
 		zephyr,deferred-init;
-		acq-mode = "heart-rate";
+		acq-mode = "multi-led";
+		led-slot = <2 0 0 0>;
 		smp-sr = <50>;
-		led-pa = [1f 00 00];
+		led-pa = [00 1f 00];
 	};
 };
 
