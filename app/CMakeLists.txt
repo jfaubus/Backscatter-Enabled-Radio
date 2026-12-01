@@ -17,6 +17,7 @@ target_sources(app PRIVATE
     src/switch_ctrl.c
     src/pmic.c
     src/hr.c
+    src/maxm86161.c
 )
 
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

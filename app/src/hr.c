@@ -4,24 +4,28 @@
 #include <stdbool.h>
 
 #include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 
+#include "maxm86161.h"
+
 LOG_MODULE_REGISTER(hr, LOG_LEVEL_INF);
 
-// Must match smp-sr on the max30101 node in the overlay
-#define HR_FS_HZ 50
+// Set by the sensor configuration in maxm86161.c
+#define HR_FS_HZ MAXM86161_FS_HZ
 #define HR_WINDOW_S 6
 #define HR_NSAMPLES (HR_FS_HZ * HR_WINDOW_S)
 
 /*
- * The driver reads the FIFO without checking its pointers, and the FIFO
- * holds up to 32 samples from before this measurement. Throw the first
- * second away so only fresh, continuous samples are used.
+ * The FIFO is flushed before each run, but the ambient light cancellation
+ * and the finger settle over the first moments. Throw the first second away.
  */
 #define HR_DISCARD (HR_FS_HZ)
+
+// FIFO poll interval, and how long without a new sample counts as dead
+#define HR_POLL_MS 20
+#define HR_STALL_MS 500
 
 // Moving averages: 1 s for the baseline, 100 ms to smooth out noise
 #define HR_BASE_HALF (HR_FS_HZ / 2)
@@ -33,7 +37,9 @@ LOG_MODULE_REGISTER(hr, LOG_LEVEL_INF);
 #define HR_MIN_BPM 40
 #define HR_MAX_BPM 200
 
-static const struct device *const sensor = DEVICE_DT_GET(DT_NODELABEL(max30101));
+// Set once maxm86161_init() succeeds
+static bool sensor_ok;
+
 static const struct gpio_dt_spec sensor_en =
 	GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), sensor_en_gpios);
 
@@ -58,10 +64,57 @@ int hr_init(void)
 	// Let the sensor's supply come up before the driver talks to it
 	k_msleep(10);
 
-	err = device_init(sensor);
-	if (err != 0 && err != -EALREADY) {
-		LOG_ERR("MAX30101 init failed (%d)", err);
+	err = maxm86161_init();
+	if (err != 0) {
+		LOG_ERR("MAXM86161 init failed (%d)", err);
 		return err;
+	}
+
+	sensor_ok = true;
+
+	return 0;
+}
+
+/*
+ * Fill out[0..n-1] with consecutive samples from the FIFO, flushing it first
+ * if @p fresh. Blocks for about n / HR_FS_HZ seconds.
+ */
+static int read_samples(int32_t *out, int n, bool fresh)
+{
+	int got = 0;
+	int idle_ms = 0;
+	int ret;
+
+	if (fresh) {
+		ret = maxm86161_flush();
+		if (ret != 0) {
+			return ret;
+		}
+	}
+
+	while (got < n) {
+		k_msleep(HR_POLL_MS);
+
+		ret = maxm86161_read(&out[got], (size_t)(n - got));
+		if (ret < 0) {
+			return ret;
+		}
+
+		if (ret == 0) {
+			idle_ms += HR_POLL_MS;
+			if (idle_ms >= HR_STALL_MS) {
+				LOG_ERR("no samples for %d ms", idle_ms);
+				return -EIO;
+			}
+		} else {
+			idle_ms = 0;
+			got += ret;
+		}
+	}
+
+	ret = maxm86161_overflow();
+	if (ret > 0) {
+		LOG_WRN("FIFO overflowed (%d samples lost)", ret);
 	}
 
 	return 0;
@@ -80,30 +133,15 @@ static int32_t mean(const int32_t *x, int from, int to)
 
 static int collect(void)
 {
-	struct k_timer tick;
-	struct sensor_value ir;
-	int err = 0;
+	int err;
 
-	k_timer_init(&tick, NULL, NULL);
-	k_timer_start(&tick, K_MSEC(1000 / HR_FS_HZ), K_MSEC(1000 / HR_FS_HZ));
+	BUILD_ASSERT(HR_DISCARD <= HR_NSAMPLES, "discard uses pulse[] as scratch");
 
-	for (int i = -HR_DISCARD; i < HR_NSAMPLES; i++) {
-		k_timer_status_sync(&tick);
-
-		err = sensor_sample_fetch(sensor);
-		if (err == 0) {
-			err = sensor_channel_get(sensor, SENSOR_CHAN_IR, &ir);
-		}
-		if (err != 0) {
-			break;
-		}
-
-		if (i >= 0) {
-			samples[i] = ir.val1;
-		}
+	// Settling samples go into pulse[], which measure_locked() overwrites
+	err = read_samples(pulse, HR_DISCARD, true);
+	if (err == 0) {
+		err = read_samples(samples, HR_NSAMPLES, false);
 	}
-
-	k_timer_stop(&tick);
 
 	return err;
 }
@@ -118,7 +156,7 @@ static int measure_locked(void)
 	int bpm;
 	int err;
 
-	if (!device_is_ready(sensor)) {
+	if (!sensor_ok) {
 		return -ENODEV;
 	}
 
@@ -213,9 +251,9 @@ static int cmd_measure(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_raw(const struct shell *sh, size_t argc, char **argv)
 {
-	struct k_timer tick;
-	struct sensor_value ir;
 	int n = HR_FS_HZ;
+	int64_t t0;
+	int64_t ms;
 	int err = 0;
 
 	if (argc > 1) {
@@ -226,37 +264,60 @@ static int cmd_raw(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	if (!device_is_ready(sensor)) {
-		shell_error(sh, "MAX30101 not ready");
+	if (!sensor_ok) {
+		shell_error(sh, "MAXM86161 not ready");
 		return -ENODEV;
 	}
 
 	k_mutex_lock(&hr_lock, K_FOREVER);
 
-	k_timer_init(&tick, NULL, NULL);
-	k_timer_start(&tick, K_MSEC(1000 / HR_FS_HZ), K_MSEC(1000 / HR_FS_HZ));
+	// Collect first, print after, so shell output cannot stall the FIFO
+	BUILD_ASSERT(HR_RAW_MAX <= 2 * HR_NSAMPLES, "raw uses samples[] + pulse[]");
+	t0 = k_uptime_get();
+	err = read_samples(samples, MIN(n, HR_NSAMPLES), true);
+	if (err == 0 && n > HR_NSAMPLES) {
+		err = read_samples(pulse, n - HR_NSAMPLES, false);
+	}
+	ms = k_uptime_get() - t0;
 
-	// One "<sample index>,<ir>" line per sample, easy to paste into a plot
-	shell_print(sh, "n,ir");
-	for (int i = 0; i < n; i++) {
-		k_timer_status_sync(&tick);
+	if (err != 0) {
+		shell_error(sh, "sensor read failed (%d)", err);
+	} else {
+		// One "<sample index>,<ir>" line per sample, easy to paste into a plot
+		shell_print(sh, "n,ir");
+		for (int i = 0; i < n; i++) {
+			int32_t v = (i < HR_NSAMPLES) ? samples[i] : pulse[i - HR_NSAMPLES];
 
-		err = sensor_sample_fetch(sensor);
-		if (err == 0) {
-			err = sensor_channel_get(sensor, SENSOR_CHAN_IR, &ir);
+			shell_print(sh, "%d,%d", i, v);
 		}
-		if (err != 0) {
-			shell_error(sh, "sensor read failed (%d)", err);
-			break;
-		}
-
-		shell_print(sh, "%d,%d", i, ir.val1);
+		shell_print(sh, "%d samples in %lld ms", n, ms);
 	}
 
-	k_timer_stop(&tick);
 	k_mutex_unlock(&hr_lock);
 
 	return err;
+}
+
+static int cmd_regs(const struct shell *sh, size_t argc, char **argv)
+{
+	static const uint8_t regs[] = {
+		0x00, 0x07, 0x0A, 0x0D, 0x11, 0x12, 0x13, 0x15,
+		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x2A, 0xFE, 0xFF,
+	};
+	uint8_t v;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	for (size_t i = 0; i < ARRAY_SIZE(regs); i++) {
+		if (maxm86161_reg_read(regs[i], &v) != 0) {
+			shell_error(sh, "read 0x%02x failed", regs[i]);
+			return -EIO;
+		}
+		shell_print(sh, "0x%02x = 0x%02x", regs[i], v);
+	}
+
+	return 0;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(hr_cmds,
@@ -264,7 +325,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(hr_cmds,
 		      cmd_measure, 1, 0),
 	SHELL_CMD_ARG(raw, NULL, "[count] Print raw IR samples at 50/s (default 50, max 500)",
 		      cmd_raw, 1, 1),
+	SHELL_CMD_ARG(regs, NULL, "Dump the MAXM86161 configuration registers",
+		      cmd_regs, 1, 0),
 	SHELL_SUBCMD_SET_END
 );
 
-SHELL_CMD_REGISTER(hr, &hr_cmds, "Heart-rate sensor (MAX30101)", NULL);
+SHELL_CMD_REGISTER(hr, &hr_cmds, "Heart-rate sensor (MAXM86161, IR)", NULL);

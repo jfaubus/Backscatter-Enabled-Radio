@@ -79,24 +79,12 @@
 	pinctrl-1 = <&i2c0_sensor_sleep>;
 
 	/*
-	 * IR LED only, 50 samples/s: the board can only power the IR LED, so
-	 * red and green are off. The chip's "heart-rate" mode is red-only, so
-	 * this is multi-LED mode with IR in the one slot. The IR current is
-	 * ~6 mA (0x1F) rather than the driver's 50 mA default, which would
-	 * both saturate the photodiode and drain the harvested supply.
-	 *
-	 * Deferred init: the sensor is unpowered until src/hr.c drives
-	 * Sensor_EN, so the driver must not probe it at boot.
+	 * The sensor is a MAXM86161 at 0x62 (part ID 0x36), not a MAX30101.
+	 * Zephyr has no driver for it, so src/maxm86161.c talks to it on this
+	 * bus directly (IR LED only, ~15 mA, 50 samples/s) once src/hr.c has
+	 * powered it through Sensor_EN. No child node, so no driver probes it
+	 * at boot.
 	 */
-	max30101: max30101@57 {
-		compatible = "maxim,max30101";
-		reg = <0x57>;
-		zephyr,deferred-init;
-		acq-mode = "multi-led";
-		led-slot = <2 0 0 0>;
-		smp-sr = <50>;
-		led-pa = [00 1f 00];
-	};
 };
 
 // disable this so I can drive the code directly through nrfx_qspi. sorry Zephyr...
